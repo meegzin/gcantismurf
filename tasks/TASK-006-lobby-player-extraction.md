@@ -1,7 +1,7 @@
 ---
 id: TASK-006
 title: "[FEAT] Extrair jogadores visíveis da lobby (6/12)"
-status: todo
+status: in-progress
 parent: docs/product/gc-background-check.md#scope
 labels: [extension, dom]
 priority: 3

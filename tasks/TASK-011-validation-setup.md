@@ -1,7 +1,7 @@
 ---
 id: TASK-011
 title: "[DX] Configurar validação cargo fmt, clippy e test (11/12)"
-status: todo
+status: in-progress
 parent: docs/product/gc-background-check.md#constraints--dependencies
 labels: [dx, ci, validation]
 priority: 3

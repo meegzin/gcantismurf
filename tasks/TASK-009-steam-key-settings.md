@@ -1,7 +1,7 @@
 ---
 id: TASK-009
 title: "[FEAT] Tela de configuração da chave Steam (9/12)"
-status: todo
+status: in-progress
 parent: docs/product/gc-background-check.md#constraints--dependencies
 labels: [ui, settings, storage]
 priority: 3
