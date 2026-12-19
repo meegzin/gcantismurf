@@ -7,21 +7,36 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
   "host_permissions": [
     "https://gamersclub.com.br/*",
     "https://api.steampowered.com/*"
   ],
   "content_scripts": [
     {
-      "matches": ["https://gamersclub.com.br/lobby*"],
-      "js": ["content.js"]
+      "matches": [
+        "https://gamersclub.com.br/lobby*"
+      ],
+      "js": [
+        "overlay.js",
+        "content.js"
+      ],
+      "css": [
+        "overlay.css"
+      ]
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["pkg/gc_check.js", "pkg/gc_check_bg.wasm"],
-      "matches": ["https://gamersclub.com.br/lobby*"]
+      "resources": [
+        "pkg/gc_check.js",
+        "pkg/gc_check_bg.wasm"
+      ],
+      "matches": [
+        "https://gamersclub.com.br/lobby*"
+      ]
     }
   ],
   "options_page": "options.html"
