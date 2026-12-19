@@ -1,7 +1,7 @@
 ---
 id: TASK-010
 title: "[FEAT] Estados de falta de chave e erro de rede (10/12)"
-status: in-progress
+status: done
 parent: docs/product/gc-background-check.md#acceptance-criteria
 labels: [ui, ux, errors]
 priority: 3
@@ -45,6 +45,10 @@ Fora de escopo: o conteúdo da tela de configuração (TASK-009).
 - ❌ Mensagens de erro nunca incluem a chave, a URL completa com a chave, nem o conteúdo bruto da resposta da Steam.
 - "Não verificado" não é suspeita. Tratar como suspeita gera falso positivo.
 - Mensagens em português, curtas, sem jargão de API.
+
+## Notas de integração
+
+- Verificado só em Rust e por sintaxe JS: banner, botão de opções, selo "não verificado", tooltip e respostas reais 403/429 precisam de navegador.
 
 ## Observability
 
