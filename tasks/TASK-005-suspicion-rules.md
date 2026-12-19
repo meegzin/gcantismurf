@@ -6,6 +6,7 @@ parent: docs/product/gc-background-check.md#scope
 labels: [core, rules]
 priority: 3
 blocked_by: [TASK-002, TASK-003]
+parked: "Padrão 4 (desvio padrão de partidas recentes) sem dados: GcProfile não extrai partidas recentes; decidir se entra em card próprio"
 created: 2026-12-18
 ---
 
