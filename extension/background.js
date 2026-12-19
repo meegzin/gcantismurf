@@ -25,7 +25,14 @@ const CACHE_SEPARATOR = "---CACHE---";
 
 // Pre-fetch bridge limits (see the wire format at the top of src/orchestrator.rs).
 const KEY_PLACEHOLDER = "{KEY}";
-const FETCH_CONCURRENCY = 4;
+const FETCH_CONCURRENCY = 2;
+// Pause after each request, so a lobby of many rooms does not burst the APIs.
+const PACE_MS = 150;
+// Stored epoch-seconds until which no network call is made after a 429 (chrome.storage.local).
+const RATE_LIMIT_UNTIL_KEY = "gc_rate_limited_until";
+// Used when a 429 has no usable Retry-After. Capped so one bad header cannot block for long.
+const DEFAULT_COOLDOWN_S = 60;
+const MAX_COOLDOWN_S = 900;
 const MAX_ATTEMPTS = 3;
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_CAP_MS = 8000;
@@ -99,13 +106,26 @@ async function fetchWithBackoff(template, key, faceitKey) {
 }
 
 // Runs the planned fetches with at most FETCH_CONCURRENCY in flight.
-async function fetchAll(urls, key, faceitKey) {
+// `pass` is shared by every fetchAll of one lobby check. Once it is `skip`ped (a 429 was seen,
+// or a cooldown is active), the remaining URLs are not sent: they come back with status 0.
+async function fetchAll(urls, key, faceitKey, pass) {
   const results = new Array(urls.length);
   let next = 0;
   const worker = async () => {
     while (next < urls.length) {
       const i = next++;
+      if (pass.skip) {
+        results[i] = { status: 0, retryAfter: "", body: "" };
+        continue;
+      }
       results[i] = await fetchWithBackoff(urls[i], key, faceitKey);
+      if (results[i].status === 429) {
+        const secs = retryAfterSeconds(results[i].retryAfter.trim()) ?? DEFAULT_COOLDOWN_S;
+        pass.skip = true;
+        pass.limited = true;
+        pass.retrySecs = Math.min(Math.max(pass.retrySecs, secs), MAX_COOLDOWN_S);
+      }
+      await sleep(PACE_MS);
     }
   };
   await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, urls.length) }, worker));
@@ -204,13 +224,21 @@ const handlers = {
     const faceitOn = faceitKey !== "";
 
     // Round 1: GC, Steam, and FACEIT lookups (cache misses only).
+    // A 429 earlier in the cooldown window: no network calls now, cached verdicts still show.
+    const coolingUntil = Number(stored[RATE_LIMIT_UNTIL_KEY]) || 0;
+    const cooling = now < coolingUntil;
+    const pass = {
+      skip: cooling,
+      limited: cooling,
+      retrySecs: cooling ? coolingUntil - now : 0,
+    };
     const planText = plan(idsText, cacheText, now, faceitOn);
     if (planText.startsWith("!ERR")) {
       console.warn("[gc-check] estado=check_failed etapa=plano");
       return { ok: true, results: [], notice: noticeFor("check_failed") };
     }
     const urls = planText.split("\n").filter((u) => u !== "");
-    const fetched = await fetchAll(urls, key, faceitKey);
+    const fetched = await fetchAll(urls, key, faceitKey, pass);
     // Round 2 (FACEIT only): bans URLs need the player_id from round 1.
     let bansUrls = [];
     let bansFetched = [];
@@ -221,7 +249,7 @@ const handlers = {
         return { ok: true, results: [], notice: noticeFor("check_failed") };
       }
       bansUrls = bansText.split("\n").filter((u) => u !== "");
-      bansFetched = await fetchAll(bansUrls, key, faceitKey);
+      bansFetched = await fetchAll(bansUrls, key, faceitKey, pass);
     }
     const allUrls = urls.concat(bansUrls);
     const allFetched = fetched.concat(bansFetched);
@@ -242,7 +270,14 @@ const handlers = {
         const [id, level, reasons = ""] = line.split("\t");
         return { id, level, reasons };
       });
-    const problem = problemFor(allUrls, allFetched, results);
+    if (pass.limited && !cooling) {
+      await chrome.storage.local.set({ [RATE_LIMIT_UNTIL_KEY]: now + pass.retrySecs });
+    }
+    let problem = problemFor(allUrls, allFetched, results);
+    // A pass cut short by a 429 has no 429 in its skipped entries, so say rate_limited explicitly.
+    if (pass.limited && (problem === null || problem.code === "unavailable")) {
+      problem = { code: "rate_limited", retry: pass.retrySecs };
+    }
     const faceitNotice = faceitNoticeFor(faceitOn, allUrls, allFetched);
     console.log(
       `[gc-check] lobby players=${ids.length} fetches=${allUrls.length} non-200=${failed} results=${results.length} faceit=${faceitOn ? "on" : "off"} faceit_fetches=${allUrls.filter((u) => u.startsWith(FACEIT_URL_PREFIX)).length}`
