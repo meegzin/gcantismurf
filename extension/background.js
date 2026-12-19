@@ -1,7 +1,14 @@
 // [gc-check] MV3 service worker. Holds no state in memory across idle periods:
 // the service worker may be terminated by the browser at any time, so the WASM
 // module is re-initialised on every wake-up.
-import init, { ping, plan, plan_faceit_bans, evaluate, problemNoticeJson } from "./pkg/gc_check.js";
+import init, {
+  ping,
+  plan,
+  plan_faceit_bans,
+  evaluate,
+  problemNoticeJson,
+  overlay_view_json,
+} from "./pkg/gc_check.js";
 
 // Same key options.js writes. It is only read here, never logged.
 const STORAGE_KEY = "steam_api_key";
@@ -255,6 +262,16 @@ const handlers = {
   },
 };
 
+// The content script runs in the GamersClub page, whose CSP blocks WASM there. So the view rows
+// (seal level, label and reason text) are computed here and sent back with every lobby reply.
+async function withViews(reply) {
+  if (!reply || !Array.isArray(reply.results)) return reply;
+  const lines = (reply.results || [])
+    .map((r) => `${r.id}\t${r.level}\t${r.reasons ?? ""}`)
+    .join("\n");
+  return { ...reply, views: JSON.parse(overlay_view_json(lines)) };
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const handler = message && typeof message.type === "string" ? handlers[message.type] : undefined;
   if (!handler) {
@@ -262,7 +279,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
   handler(message)
+    .then(withViews)
     .then(sendResponse)
-    .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    .catch((err) => {
+      let notice = null;
+      try {
+        notice = noticeFor("check_failed");
+      } catch (_) {
+        notice = null;
+      }
+      sendResponse({ ok: false, error: String(err), notice, views: [] });
+    });
   return true; // keep the channel open for the async reply
 });
