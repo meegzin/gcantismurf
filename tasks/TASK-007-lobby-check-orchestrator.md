@@ -6,6 +6,7 @@ parent: docs/product/gc-background-check.md#acceptance-criteria
 labels: [core, orchestration, network]
 priority: 3
 blocked_by: [TASK-002, TASK-003, TASK-004, TASK-005, TASK-006]
+parked: "Handler lobby_players ausente: HttpGet é síncrono e fetch do MV3 é assíncrono. Decidir a ponte (pré-busca no JS ou protocolo em rodadas). Backoff exponencial também pendente."
 created: 2026-12-18
 ---
 
