@@ -1,7 +1,7 @@
 ---
 id: TASK-005
 title: "[FEAT] Regras de suspeita e níveis aviso/alerta (5/12)"
-status: todo
+status: in-progress
 parent: docs/product/gc-background-check.md#scope
 labels: [core, rules]
 priority: 3
