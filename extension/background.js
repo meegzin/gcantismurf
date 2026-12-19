@@ -5,6 +5,10 @@ import init, { ping, plan, evaluate } from "./pkg/gc_check.js";
 
 // Same key options.js writes. It is only read here, never logged.
 const STORAGE_KEY = "steam_api_key";
+// Persisted orchestrator cache text (Rust `Cache::save_to_string`). Never holds the key.
+const CACHE_STORAGE_KEY = "gc_cache_v1";
+// Line that separates verdict lines from the updated cache in `evaluate` output.
+const CACHE_SEPARATOR = "---CACHE---";
 
 // Pre-fetch bridge limits (see the wire format at the top of src/orchestrator.rs).
 const KEY_PLACEHOLDER = "{KEY}";
@@ -93,6 +97,14 @@ function escapeField(text) {
   return text.replace(/\\/g, "\\\\").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r");
 }
 
+// Splits `evaluate` output into verdict text and the updated cache text.
+function splitEvaluate(text) {
+  const lines = text.split("\n");
+  const at = lines.indexOf(CACHE_SEPARATOR);
+  if (at === -1) return null;
+  return { verdicts: lines.slice(0, at).join("\n"), cacheText: lines.slice(at + 1).join("\n") };
+}
+
 // One line per fetch: URL, status, Retry-After (or empty), escaped body.
 function formatResponses(urls, results) {
   return urls
@@ -111,16 +123,18 @@ const handlers = {
   },
 
   // Plan (Rust) -> fetch with backoff (JS) -> evaluate (Rust). Replies with ids and levels only.
+  // The cache is read from and written back to chrome.storage.local, so a repeat pass makes no requests for cached players.
   async lobby_players(message) {
     await ensureWasm();
-    const stored = await chrome.storage.local.get(STORAGE_KEY);
+    const stored = await chrome.storage.local.get([STORAGE_KEY, CACHE_STORAGE_KEY]);
     const key = stored[STORAGE_KEY];
     if (typeof key !== "string" || key === "") {
       return { ok: false, error: "no API key stored" };
     }
     const ids = Array.isArray(message.ids) ? message.ids.map(String) : [];
     const idsText = ids.join("\n");
-    const cacheText = typeof message.cacheText === "string" ? message.cacheText : "";
+    const cacheText =
+      typeof stored[CACHE_STORAGE_KEY] === "string" ? stored[CACHE_STORAGE_KEY] : "";
     const now = Math.floor(Date.now() / 1000);
 
     const planText = plan(idsText, cacheText, now);
@@ -132,11 +146,13 @@ const handlers = {
     const failed = fetched.filter((r) => r.status !== 200).length;
     const responsesText = formatResponses(urls, fetched);
 
-    const verdictText = evaluate(idsText, cacheText, responsesText, now, key);
-    if (verdictText.startsWith("!ERR")) {
+    const evaluated = evaluate(idsText, cacheText, responsesText, now, key);
+    const parts = evaluated.startsWith("!ERR") ? null : splitEvaluate(evaluated);
+    if (parts === null) {
       return { ok: false, error: "evaluate failed" };
     }
-    const results = verdictText
+    await chrome.storage.local.set({ [CACHE_STORAGE_KEY]: parts.cacheText });
+    const results = parts.verdicts
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => {

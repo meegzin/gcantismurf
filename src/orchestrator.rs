@@ -25,7 +25,9 @@
 //! - plan output: one URL per line.
 //! - responses: `URL<TAB>status<TAB>retry-after-or-empty<TAB>body`, where `URL` is the
 //!   planned (placeholder) URL and `body` is escaped (`\\`, `\n`, `\t`, `\r`).
-//! - evaluate output: `ID<TAB>level`, level = none | warning | alert | insufficient | error.
+//! - evaluate output: `ID<TAB>level` lines (level = none | warning | alert | insufficient | error),
+//!   then a line `---CACHE---`, then the updated cache text (`save_to_string`). Failed players
+//!   are not in the cache text.
 //! - failure: a single `!ERR<TAB>message` line; the message is fixed text, never the key.
 //!
 //! The key is passed only to `evaluate`; it never appears in `plan` output or in
@@ -559,8 +561,12 @@ fn outcome_text(o: &Outcome) -> &'static str {
     }
 }
 
+/// Line that separates the verdict lines from the updated cache text in `evaluate` output.
+pub const CACHE_SEPARATOR: &str = "---CACHE---\n";
+
 /// Bridge step 2 (no network). Replays the responses through the orchestrator and
-/// returns `ID<TAB>level` per ID. The key is used only to match URLs.
+/// returns `ID<TAB>level` per ID, then `CACHE_SEPARATOR`, then the updated cache text.
+/// The key is used only to match URLs.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn evaluate(
     ids_text: &str,
@@ -589,10 +595,15 @@ pub fn evaluate(
     let mut orchestrator = Orchestrator::new(replay, key, Config::default(), FixedClock(now));
     orchestrator.cache = cache;
     let pass = orchestrator.run_pass(&parse_ids(ids_text));
-    pass.results
+    let mut out: String = pass
+        .results
         .iter()
         .map(|r| format!("{}\t{}\n", escape_field(&r.id), outcome_text(&r.outcome)))
-        .collect()
+        .collect();
+    // Updated cache after the pass. Only verdicts and insufficient profiles were inserted, never errors.
+    out.push_str(CACHE_SEPARATOR);
+    out.push_str(&orchestrator.cache.save_to_string(encode_outcome));
+    out
 }
 
 #[cfg(test)]
@@ -924,6 +935,33 @@ mod bridge_tests {
         cache.save_to_string(encode_outcome)
     }
 
+    /// Verdict lines of an `evaluate` output (everything before `---CACHE---`).
+    fn verdict_section(out: &str) -> &str {
+        out.split_once("---CACHE---\n").map(|(v, _)| v).expect("output has a ---CACHE--- section")
+    }
+
+    /// Updated cache text of an `evaluate` output (everything after `---CACHE---`).
+    fn cache_section(out: &str) -> &str {
+        out.split_once("---CACHE---\n").map(|(_, c)| c).expect("output has a ---CACHE--- section")
+    }
+
+    #[test]
+    fn second_pass_with_persisted_cache_makes_no_requests() {
+        let ids = ids_text(&["1000001", "1000002"]);
+        let first = run_bridge(&ids, "", healthy);
+        let persisted = cache_section(&first).to_string();
+        assert!(persisted.contains("1000001") && persisted.contains("1000002"));
+        assert_eq!(plan_lines(&ids, &persisted), Vec::<String>::new());
+    }
+
+    #[test]
+    fn failed_players_are_not_written_to_persisted_cache() {
+        let f = |url: &str| resp(url, 503, None, "");
+        let out = run_bridge("1000001", "", f);
+        assert_eq!(verdict_section(&out), "1000001\terror\n");
+        assert!(!cache_section(&out).contains("1000001"));
+    }
+
     #[test]
     fn escape_round_trips_special_characters() {
         let raw = "a\\b\tc\nd\re";
@@ -1008,7 +1046,7 @@ mod bridge_tests {
     fn bridge_round_trip_plan_fetch_evaluate_gives_levels() {
         let ids = ids_text(&["1000001", "1000002"]);
         let out = run_bridge(&ids, "", healthy);
-        assert_eq!(out, "1000001\tnone\n1000002\tnone\n");
+        assert_eq!(verdict_section(&out), "1000001\tnone\n1000002\tnone\n");
         assert!(!out.contains(SECRET));
     }
 
@@ -1021,7 +1059,7 @@ mod bridge_tests {
                 healthy(url)
             }
         };
-        assert_eq!(run_bridge("1000001", "", f), "1000001\tinsufficient\n");
+        assert_eq!(verdict_section(&run_bridge("1000001", "", f)), "1000001\tinsufficient\n");
     }
 
     #[test]
@@ -1029,13 +1067,13 @@ mod bridge_tests {
         let verdict = Outcome::Verdict(Verdict { level: Level::Alert, reasons: vec![] });
         let cache = cache_with("1000001", verdict);
         let out = evaluate("1000001", &cache, "", 1_000, SECRET);
-        assert_eq!(out, "1000001\talert\n");
+        assert_eq!(verdict_section(&out), "1000001\talert\n");
     }
 
     #[test]
     fn missing_response_is_error_and_key_never_echoed() {
         let out = evaluate("1000001", "", "", 1_000, SECRET);
-        assert_eq!(out, "1000001\terror\n");
+        assert_eq!(verdict_section(&out), "1000001\terror\n");
         assert!(!out.contains(SECRET));
     }
 
@@ -1049,7 +1087,7 @@ mod bridge_tests {
             }
         };
         let out = run_bridge("1000001", "", f);
-        assert_eq!(out, "1000001\terror\n");
+        assert_eq!(verdict_section(&out), "1000001\terror\n");
         assert!(!out.contains(SECRET));
     }
 
@@ -1063,7 +1101,7 @@ mod bridge_tests {
             }
         };
         let out = run_bridge("1000001\n1000002", "", f);
-        assert_eq!(out, "1000001\terror\n1000002\terror\n");
+        assert_eq!(verdict_section(&out), "1000001\terror\n1000002\terror\n");
     }
 
     #[test]
