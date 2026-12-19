@@ -55,7 +55,7 @@ async function applyReply(reply, seq) {
     return;
   }
   const wasm = await loadWasm();
-  const lines = reply.results.map((r) => `${r.id}\t${r.level}`).join("\n");
+  const lines = reply.results.map((r) => `${r.id}\t${r.level}\t${r.reasons ?? ""}`).join("\n");
   lastViews = JSON.parse(wasm.overlay_view_json(lines));
   GcOverlay.render(lastViews, anchorFor);
 }

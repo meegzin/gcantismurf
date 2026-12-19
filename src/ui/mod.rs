@@ -4,14 +4,22 @@ pub mod model;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+use crate::orchestrator::unescape_field;
 use model::{view_for_status, PlayerView};
 
-/// Lines are `ID<TAB>status` (the `lobby_players` reply, one per player).
+/// Lines are `ID<TAB>status[<TAB>reasons]` (the `lobby_players` reply, one per player).
+/// The reasons column is optional (old two-column lines have none) and escaped.
 pub fn view_lines(text: &str) -> Vec<PlayerView> {
     text.lines()
-        .filter_map(|line| line.split_once('\t'))
-        .filter(|(id, _)| !id.is_empty())
-        .map(|(id, status)| view_for_status(id, status))
+        .filter_map(|line| {
+            let mut cols = line.splitn(3, '\t');
+            let (id, status) = (cols.next()?, cols.next()?);
+            let reasons = cols.next().unwrap_or("");
+            let mut view = view_for_status(id, status);
+            view.reasons = unescape_field(reasons);
+            Some(view)
+        })
+        .filter(|v| !v.id.is_empty())
         .collect()
 }
 
@@ -21,12 +29,13 @@ pub fn view_json(views: &[PlayerView]) -> String {
         .iter()
         .map(|v| {
             format!(
-                r#"{{"id":{},"code":{},"label":{},"ariaLabel":{},"banner":{}}}"#,
+                r#"{{"id":{},"code":{},"label":{},"ariaLabel":{},"banner":{},"reasons":{}}}"#,
                 json_str(&v.id),
                 json_str(v.code),
                 json_str(v.label),
                 json_str(v.aria_label),
-                v.banner
+                v.banner,
+                json_str(&v.reasons)
             )
         })
         .collect();
@@ -79,7 +88,7 @@ mod tests {
         let json = view_json(&view_lines("111\talert\n"));
         assert_eq!(
             json,
-            r#"[{"id":"111","code":"alert","label":"Suspeito","ariaLabel":"Jogador suspeito: evite puxar partida contra ele","banner":true}]"#
+            r#"[{"id":"111","code":"alert","label":"Suspeito","ariaLabel":"Jogador suspeito: evite puxar partida contra ele","banner":true,"reasons":""}]"#
         );
     }
 
@@ -91,8 +100,29 @@ mod tests {
             label: "",
             aria_label: "",
             banner: false,
+            reasons: String::new(),
         };
         assert!(view_json(&[v]).contains(r#""id":"a\"b\\c\n""#));
+    }
+
+    #[test]
+    fn third_column_becomes_reasons_text() {
+        let views = view_lines("111\twarning\tconta Steam de 2 meses, 15 h de CS2\n");
+        assert_eq!(views[0].reasons, "conta Steam de 2 meses, 15 h de CS2");
+        assert!(overlay_view_json("111\twarning\tconta Steam de 2 meses, 15 h de CS2\n")
+            .contains(r#""reasons":"conta Steam de 2 meses, 15 h de CS2""#));
+    }
+
+    #[test]
+    fn two_column_lines_have_empty_reasons() {
+        assert_eq!(view_lines("111\talert\n")[0].reasons, "");
+        assert_eq!(view_lines("111\talert\t\n")[0].reasons, "");
+    }
+
+    #[test]
+    fn escaped_tab_and_newline_in_reasons_are_restored() {
+        let views = view_lines("111\talert\ta\\tb\\nc\n");
+        assert_eq!(views[0].reasons, "a\tb\nc");
     }
 
     #[test]

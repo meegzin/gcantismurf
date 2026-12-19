@@ -17,6 +17,8 @@ pub struct PlayerView {
     pub label: &'static str,
     pub aria_label: &'static str,
     pub banner: bool,
+    /// Motivos em texto (já desescapados); vazio quando não há motivo.
+    pub reasons: String,
 }
 
 pub fn level_from_code(code: &str) -> Option<Level> {
@@ -106,7 +108,7 @@ pub fn view_for_status(id: &str, status: &str) -> PlayerView {
         ),
         _ => ("none", "", "", false),
     };
-    PlayerView { id: id.to_string(), code, label, aria_label, banner }
+    PlayerView { id: id.to_string(), code, label, aria_label, banner, reasons: String::new() }
 }
 
 #[cfg(test)]

@@ -156,8 +156,8 @@ const handlers = {
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => {
-        const [id, level] = line.split("\t");
-        return { id, level };
+        const [id, level, reasons = ""] = line.split("\t");
+        return { id, level, reasons };
       });
     console.log(
       `[gc-check] lobby players=${ids.length} fetches=${urls.length} non-200=${failed} results=${results.length}`

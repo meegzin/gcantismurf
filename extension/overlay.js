@@ -41,7 +41,8 @@
 
     const tipId = `${PREFIX}-tip-${view.id}`;
     seal.setAttribute("aria-describedby", tipId);
-    const tip = el("span", `${PREFIX}-tip`, TIP_TEXT[view.code] || "");
+    // The reasons (Rust view-model) when there are any; the generic line otherwise.
+    const tip = el("span", `${PREFIX}-tip`, view.reasons || TIP_TEXT[view.code] || "");
     tip.id = tipId;
     tip.setAttribute("role", "tooltip");
 

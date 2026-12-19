@@ -25,7 +25,8 @@
 //! - plan output: one URL per line.
 //! - responses: `URL<TAB>status<TAB>retry-after-or-empty<TAB>body`, where `URL` is the
 //!   planned (placeholder) URL and `body` is escaped (`\\`, `\n`, `\t`, `\r`).
-//! - evaluate output: `ID<TAB>level` lines (level = none | warning | alert | insufficient | error),
+//! - evaluate output: `ID<TAB>level<TAB>reasons` lines (level = none | warning | alert | insufficient | error;
+//!   reasons = the reason texts joined by ` · `, escaped, empty when there are none),
 //!   then a line `---CACHE---`, then the updated cache text (`save_to_string`). Failed players
 //!   are not in the cache text.
 //! - failure: a single `!ERR<TAB>message` line; the message is fixed text, never the key.
@@ -43,6 +44,7 @@ use crate::cache::{Cache, Clock};
 use crate::profile::{parse_profile, GcProfile};
 use crate::rules::{evaluate as evaluate_rules, Level, Reason, RulesConfig, SteamFacts, Verdict};
 use crate::steam::{HttpGet, HttpResponse, Lookup, SteamClient, SteamError, TransportError};
+use crate::ui::model::reason_text;
 
 /// GC public profile URL prefix; the player ID is appended.
 pub const GC_PROFILE_BASE: &str = "https://gamersclub.com.br/jogador/";
@@ -553,6 +555,17 @@ fn normalise_url(url: &str, key: &str) -> String {
     }
 }
 
+/// Third column of an `evaluate` line: the reason texts joined by ` · `, escaped. Empty for non-verdicts.
+fn reasons_column(o: &Outcome) -> String {
+    match o {
+        Outcome::Verdict(v) => {
+            let texts: Vec<String> = v.reasons.iter().map(reason_text).collect();
+            escape_field(&texts.join(" · "))
+        }
+        _ => String::new(),
+    }
+}
+
 fn outcome_text(o: &Outcome) -> &'static str {
     match o {
         Outcome::Verdict(v) => level_code(v.level),
@@ -598,7 +611,10 @@ pub fn evaluate(
     let mut out: String = pass
         .results
         .iter()
-        .map(|r| format!("{}\t{}\n", escape_field(&r.id), outcome_text(&r.outcome)))
+        .map(|r| {
+            let (id, level) = (escape_field(&r.id), outcome_text(&r.outcome));
+            format!("{id}\t{level}\t{}\n", reasons_column(&r.outcome))
+        })
         .collect();
     // Updated cache after the pass. Only verdicts and insufficient profiles were inserted, never errors.
     out.push_str(CACHE_SEPARATOR);
@@ -958,7 +974,7 @@ mod bridge_tests {
     fn failed_players_are_not_written_to_persisted_cache() {
         let f = |url: &str| resp(url, 503, None, "");
         let out = run_bridge("1000001", "", f);
-        assert_eq!(verdict_section(&out), "1000001\terror\n");
+        assert_eq!(verdict_section(&out), "1000001\terror\t\n");
         assert!(!cache_section(&out).contains("1000001"));
     }
 
@@ -1046,7 +1062,7 @@ mod bridge_tests {
     fn bridge_round_trip_plan_fetch_evaluate_gives_levels() {
         let ids = ids_text(&["1000001", "1000002"]);
         let out = run_bridge(&ids, "", healthy);
-        assert_eq!(verdict_section(&out), "1000001\tnone\n1000002\tnone\n");
+        assert_eq!(verdict_section(&out), "1000001\tnone\t\n1000002\tnone\t\n");
         assert!(!out.contains(SECRET));
     }
 
@@ -1059,7 +1075,32 @@ mod bridge_tests {
                 healthy(url)
             }
         };
-        assert_eq!(verdict_section(&run_bridge("1000001", "", f)), "1000001\tinsufficient\n");
+        assert_eq!(verdict_section(&run_bridge("1000001", "", f)), "1000001\tinsufficient\t\n");
+    }
+
+    #[test]
+    fn bridge_verdict_line_carries_reason_text() {
+        let reason = Reason::NewAccountLowCs2 { account_months: 2, cs2_minutes: 15 * 60 };
+        let verdict = Outcome::Verdict(Verdict { level: Level::Warning, reasons: vec![reason] });
+        let out = evaluate("1000001", &cache_with("1000001", verdict), "", 1_000, SECRET);
+        assert_eq!(
+            verdict_section(&out),
+            "1000001\twarning\tconta Steam de 2 meses, 15 h de CS2\n"
+        );
+    }
+
+    #[test]
+    fn bridge_joins_several_reasons_with_middle_dot() {
+        let reasons = vec![
+            Reason::VacBan { number_of_vac_bans: Some(1), days_since_last_ban: Some(30) },
+            Reason::StatsOutlier { kdr: 3.0, threshold: 2.0 },
+        ];
+        let verdict = Outcome::Verdict(Verdict { level: Level::Alert, reasons });
+        let out = evaluate("1000001", &cache_with("1000001", verdict), "", 1_000, SECRET);
+        assert_eq!(
+            verdict_section(&out),
+            "1000001\talert\tBanimento VAC (1 no total), último há 30 dias · KDR 3,00 (acima de 2,00)\n"
+        );
     }
 
     #[test]
@@ -1067,13 +1108,13 @@ mod bridge_tests {
         let verdict = Outcome::Verdict(Verdict { level: Level::Alert, reasons: vec![] });
         let cache = cache_with("1000001", verdict);
         let out = evaluate("1000001", &cache, "", 1_000, SECRET);
-        assert_eq!(verdict_section(&out), "1000001\talert\n");
+        assert_eq!(verdict_section(&out), "1000001\talert\t\n");
     }
 
     #[test]
     fn missing_response_is_error_and_key_never_echoed() {
         let out = evaluate("1000001", "", "", 1_000, SECRET);
-        assert_eq!(verdict_section(&out), "1000001\terror\n");
+        assert_eq!(verdict_section(&out), "1000001\terror\t\n");
         assert!(!out.contains(SECRET));
     }
 
@@ -1087,7 +1128,7 @@ mod bridge_tests {
             }
         };
         let out = run_bridge("1000001", "", f);
-        assert_eq!(verdict_section(&out), "1000001\terror\n");
+        assert_eq!(verdict_section(&out), "1000001\terror\t\n");
         assert!(!out.contains(SECRET));
     }
 
@@ -1101,7 +1142,7 @@ mod bridge_tests {
             }
         };
         let out = run_bridge("1000001\n1000002", "", f);
-        assert_eq!(verdict_section(&out), "1000001\terror\n1000002\terror\n");
+        assert_eq!(verdict_section(&out), "1000001\terror\t\n1000002\terror\t\n");
     }
 
     #[test]
