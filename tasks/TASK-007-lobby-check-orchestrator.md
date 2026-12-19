@@ -1,7 +1,7 @@
 ---
 id: TASK-007
 title: "[FEAT] Orquestrar checagem da lobby com limite de requisições (7/12)"
-status: in-progress
+status: done
 parent: docs/product/gc-background-check.md#acceptance-criteria
 labels: [core, orchestration, network]
 priority: 3
@@ -46,6 +46,13 @@ Fora de escopo: desenhar o selo (TASK-008) e a leitura do storage.
 - Pausa por `RateLimited` vale para o cliente inteiro, não por jogador.
 - Retry com backoff exponencial, com teto. Sem loop infinito.
 - Nenhum dado do jogador sai do navegador além das duas fontes do produto.
+
+## Notas de integração
+
+- Ponte por pré-busca no JS (escolha do product owner). Retry com backoff fica no JS.
+- Verificado só em Rust e por sintaxe JS: o ciclo chrome.storage em duas passadas ainda precisa de teste no navegador.
+- Limitação conhecida: um cache corrompido faz plan devolver !ERR em toda passada até a chave ser limpa.
+- Retry-After acima de 30 s não é aguardado; o 429 pausa o cliente.
 
 ## Observability
 
