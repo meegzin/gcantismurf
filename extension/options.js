@@ -5,6 +5,7 @@ import init, { isValidSteamKeyFormat, steamKeyVerdict } from "./pkg/gc_check.js"
 
 const STORAGE_KEY = "steam_api_key";
 const CACHE_KEY = "gc_cache_v1";
+const FACEIT_KEY_STORAGE = "faceit_api_key";
 // Synthetic SteamID64 used only for the live check; not a real account.
 const TEST_STEAM_ID = "76561190000000001";
 
@@ -30,6 +31,12 @@ const toggle = document.getElementById("toggle-visibility");
 const saveButton = document.getElementById("save");
 const clearButton = document.getElementById("clear-cache");
 const status = document.getElementById("status");
+const faceitForm = document.getElementById("faceit-form");
+const faceitInput = document.getElementById("faceit-key");
+const faceitToggle = document.getElementById("toggle-faceit");
+const faceitSave = document.getElementById("save-faceit");
+const faceitClear = document.getElementById("clear-faceit");
+const faceitStatus = document.getElementById("faceit-status");
 
 let wasmReady = false;
 const ready = init()
@@ -125,6 +132,85 @@ clearButton.addEventListener("click", async () => {
     if (typeof stored[STORAGE_KEY] === "string") {
       input.value = stored[STORAGE_KEY];
       setStatus("Já existe uma chave salva. Use Mostrar chave para conferi-la.", "ok");
+    }
+  } catch {
+    // Storage unavailable: the page still works for a first save.
+  }
+})();
+
+// FACEIT key (TASK-014). Only the format is checked here: no network call from this page.
+// The key is never logged and never shown in a message.
+const FACEIT_KEY_MIN = 16;
+const FACEIT_KEY_MAX = 128;
+
+function isPlausibleFaceitKey(key) {
+  return key.length >= FACEIT_KEY_MIN && key.length <= FACEIT_KEY_MAX && !/\s/.test(key);
+}
+
+function setFaceitStatus(text, state) {
+  faceitStatus.dataset.state = state;
+  faceitStatus.textContent = text;
+}
+
+// A cached verdict made without FACEIT would hide a ban for up to the cache TTL, so saving
+// or removing the key also clears the cache.
+async function clearVerdictCache() {
+  await chrome.storage.local.remove(CACHE_KEY);
+}
+
+faceitForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const key = faceitInput.value.trim();
+  if (!isPlausibleFaceitKey(key)) {
+    faceitInput.setAttribute("aria-invalid", "true");
+    setFaceitStatus(
+      `Formato inválido. A chave tem de ${FACEIT_KEY_MIN} a ${FACEIT_KEY_MAX} caracteres, sem espaços. Nada foi salvo.`,
+      "error"
+    );
+    faceitInput.focus();
+    return;
+  }
+  faceitInput.removeAttribute("aria-invalid");
+  faceitSave.disabled = true;
+  try {
+    await chrome.storage.local.set({ [FACEIT_KEY_STORAGE]: key });
+    await clearVerdictCache();
+    setFaceitStatus("Chave FACEIT salva. Ela será usada nas próximas verificações.", "ok");
+  } catch {
+    setFaceitStatus("Não foi possível salvar a chave FACEIT. Tente de novo.", "error");
+  } finally {
+    faceitSave.disabled = false;
+  }
+});
+
+faceitToggle.addEventListener("click", () => {
+  const reveal = faceitInput.type === "password";
+  faceitInput.type = reveal ? "text" : "password";
+  faceitToggle.setAttribute("aria-pressed", String(reveal));
+  faceitToggle.textContent = reveal ? "Ocultar chave" : "Mostrar chave";
+});
+
+faceitClear.addEventListener("click", async () => {
+  faceitClear.disabled = true;
+  try {
+    await chrome.storage.local.remove(FACEIT_KEY_STORAGE);
+    await clearVerdictCache();
+    faceitInput.value = "";
+    setFaceitStatus("Chave FACEIT removida. O sinal de ban na FACEIT ficou desligado.", "ok");
+  } catch {
+    setFaceitStatus("Não foi possível remover a chave FACEIT. Tente de novo.", "error");
+  } finally {
+    faceitClear.disabled = false;
+  }
+});
+
+// Shows that a FACEIT key is stored, without displaying it (field stays masked).
+(async () => {
+  try {
+    const stored = await chrome.storage.local.get(FACEIT_KEY_STORAGE);
+    if (typeof stored[FACEIT_KEY_STORAGE] === "string") {
+      faceitInput.value = stored[FACEIT_KEY_STORAGE];
+      setFaceitStatus("Já existe uma chave FACEIT salva. Use Mostrar chave para conferi-la.", "ok");
     }
   } catch {
     // Storage unavailable: the page still works for a first save.

@@ -1,12 +1,16 @@
 // [gc-check] MV3 service worker. Holds no state in memory across idle periods:
 // the service worker may be terminated by the browser at any time, so the WASM
 // module is re-initialised on every wake-up.
-import init, { ping, plan, evaluate, problemNoticeJson } from "./pkg/gc_check.js";
+import init, { ping, plan, plan_faceit_bans, evaluate, problemNoticeJson } from "./pkg/gc_check.js";
 
 // Same key options.js writes. It is only read here, never logged.
 const STORAGE_KEY = "steam_api_key";
+// FACEIT key (TASK-014), written by options.js. Sent only as a Bearer header, never in a URL, never logged.
+const FACEIT_KEY_STORAGE = "faceit_api_key";
 // Steam URLs start with this (the planned URLs hold {KEY}, never the key). Used to tell Steam 403s apart.
 const STEAM_URL_PREFIX = "https://api.steampowered.com/";
+// FACEIT Data API base. Every URL under it gets the Bearer header; the FACEIT URLs hold no key.
+const FACEIT_URL_PREFIX = "https://open.faceit.com/data/v4/";
 // Persisted orchestrator cache text (Rust `Cache::save_to_string`). Never holds the key.
 const CACHE_STORAGE_KEY = "gc_cache_v1";
 // Line that separates verdict lines from the updated cache in `evaluate` output.
@@ -44,17 +48,23 @@ function retryAfterSeconds(value) {
   return /^\d+$/.test(value) ? Number(value) : null;
 }
 
+// Request headers for a planned URL: FACEIT URLs get the Bearer key, the rest none.
+function headersFor(template, faceitKey) {
+  return template.startsWith(FACEIT_URL_PREFIX) ? { Authorization: `Bearer ${faceitKey}` } : {};
+}
+
 // Fetches one planned URL. Retries 429, 5xx and network failures with capped
 // exponential backoff. A 429 with a usable Retry-After is waited for, unless the
 // wait is longer than MAX_RETRY_AFTER_S: then the 429 is returned as is.
 // Errors are not inspected or logged: they may echo the URL, which holds the key.
-async function fetchWithBackoff(template, key) {
+async function fetchWithBackoff(template, key, faceitKey) {
   const url = template.split(KEY_PLACEHOLDER).join(key);
+  const headers = headersFor(template, faceitKey);
   let last = { status: 0, retryAfter: "", body: "" };
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let res = null;
     try {
-      res = await fetch(url, { credentials: "omit", cache: "no-store" });
+      res = await fetch(url, { credentials: "omit", cache: "no-store", headers });
     } catch (_err) {
       res = null;
     }
@@ -82,13 +92,13 @@ async function fetchWithBackoff(template, key) {
 }
 
 // Runs the planned fetches with at most FETCH_CONCURRENCY in flight.
-async function fetchAll(urls, key) {
+async function fetchAll(urls, key, faceitKey) {
   const results = new Array(urls.length);
   let next = 0;
   const worker = async () => {
     while (next < urls.length) {
       const i = next++;
-      results[i] = await fetchWithBackoff(urls[i], key);
+      results[i] = await fetchWithBackoff(urls[i], key, faceitKey);
     }
   };
   await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, urls.length) }, worker));
@@ -139,6 +149,23 @@ function problemFor(urls, fetched, results) {
   return null;
 }
 
+// Banner notices for FACEIT (built here: Rust has no FACEIT problem code). Neither accuses anyone.
+const FACEIT_NOT_CONFIGURED = {
+  text: "Chave FACEIT não configurada: o sinal de ban na FACEIT não foi verificado.",
+  actionLabel: "Configurar chave",
+};
+const FACEIT_REFUSED = {
+  text: "A FACEIT recusou sua chave FACEIT. Confira a chave nas configurações.",
+  actionLabel: "Configurar chave",
+};
+
+// Notice for the FACEIT signal only, read from response statuses (never bodies).
+function faceitNoticeFor(faceitOn, urls, fetched) {
+  if (!faceitOn) return FACEIT_NOT_CONFIGURED;
+  const refused = fetched.some((r, i) => urls[i].startsWith(FACEIT_URL_PREFIX) && r.status === 403);
+  return refused ? FACEIT_REFUSED : null;
+}
+
 const handlers = {
   async ping() {
     await ensureWasm();
@@ -155,7 +182,7 @@ const handlers = {
     // An empty lobby is not a problem: no banner, whatever the key state.
     if (ids.length === 0) return { ok: true, results: [], notice: null };
 
-    const stored = await chrome.storage.local.get([STORAGE_KEY, CACHE_STORAGE_KEY]);
+    const stored = await chrome.storage.local.get([STORAGE_KEY, FACEIT_KEY_STORAGE, CACHE_STORAGE_KEY]);
     const key = stored[STORAGE_KEY];
     if (typeof key !== "string" || key === "") {
       return { ok: true, results: [], notice: noticeFor("no_key") };
@@ -165,17 +192,36 @@ const handlers = {
       typeof stored[CACHE_STORAGE_KEY] === "string" ? stored[CACHE_STORAGE_KEY] : "";
     const now = Math.floor(Date.now() / 1000);
 
-    const planText = plan(idsText, cacheText, now);
+    // FACEIT is on only with its own key. Without it the signal is skipped (no accusation).
+    const faceitKey = typeof stored[FACEIT_KEY_STORAGE] === "string" ? stored[FACEIT_KEY_STORAGE] : "";
+    const faceitOn = faceitKey !== "";
+
+    // Round 1: GC, Steam, and FACEIT lookups (cache misses only).
+    const planText = plan(idsText, cacheText, now, faceitOn);
     if (planText.startsWith("!ERR")) {
       console.warn("[gc-check] estado=check_failed etapa=plano");
       return { ok: true, results: [], notice: noticeFor("check_failed") };
     }
     const urls = planText.split("\n").filter((u) => u !== "");
-    const fetched = await fetchAll(urls, key);
-    const failed = fetched.filter((r) => r.status !== 200).length;
-    const responsesText = formatResponses(urls, fetched);
+    const fetched = await fetchAll(urls, key, faceitKey);
+    // Round 2 (FACEIT only): bans URLs need the player_id from round 1.
+    let bansUrls = [];
+    let bansFetched = [];
+    if (faceitOn) {
+      const bansText = plan_faceit_bans(idsText, cacheText, formatResponses(urls, fetched), now);
+      if (bansText.startsWith("!ERR")) {
+        console.warn("[gc-check] estado=check_failed etapa=faceit_plano");
+        return { ok: true, results: [], notice: noticeFor("check_failed") };
+      }
+      bansUrls = bansText.split("\n").filter((u) => u !== "");
+      bansFetched = await fetchAll(bansUrls, key, faceitKey);
+    }
+    const allUrls = urls.concat(bansUrls);
+    const allFetched = fetched.concat(bansFetched);
+    const failed = allFetched.filter((r) => r.status !== 200).length;
+    const responsesText = formatResponses(allUrls, allFetched);
 
-    const evaluated = evaluate(idsText, cacheText, responsesText, now, key);
+    const evaluated = evaluate(idsText, cacheText, responsesText, now, key, faceitOn);
     const parts = evaluated.startsWith("!ERR") ? null : splitEvaluate(evaluated);
     if (parts === null) {
       console.warn("[gc-check] estado=check_failed etapa=avaliacao");
@@ -189,15 +235,16 @@ const handlers = {
         const [id, level, reasons = ""] = line.split("\t");
         return { id, level, reasons };
       });
-    const problem = problemFor(urls, fetched, results);
+    const problem = problemFor(allUrls, allFetched, results);
+    const faceitNotice = faceitNoticeFor(faceitOn, allUrls, allFetched);
     console.log(
-      `[gc-check] lobby players=${ids.length} fetches=${urls.length} non-200=${failed} results=${results.length}`
+      `[gc-check] lobby players=${ids.length} fetches=${allUrls.length} non-200=${failed} results=${results.length} faceit=${faceitOn ? "on" : "off"} faceit_fetches=${allUrls.filter((u) => u.startsWith(FACEIT_URL_PREFIX)).length}`
     );
     if (problem) console.warn(`[gc-check] estado=${problem.code} retry=${problem.retry}`);
     return {
       ok: true,
       results,
-      notice: problem ? noticeFor(problem.code, problem.retry) : null,
+      notice: problem ? noticeFor(problem.code, problem.retry) : faceitNotice,
     };
   },
 

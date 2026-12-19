@@ -4,7 +4,7 @@ pub mod client;
 pub mod model;
 pub mod validate;
 
-mod json;
+pub(crate) mod json;
 
 pub use client::{HttpGet, HttpResponse, SteamClient, TransportError};
 pub use model::{Bans, Lookup, OwnedGames, PlayerSummary, SteamError};

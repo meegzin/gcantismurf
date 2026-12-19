@@ -13,11 +13,17 @@
 //!
 //! ## Pre-fetch bridge (MV3 service worker, async `fetch`)
 //! Rust cannot await, so JS does the network I/O between two synchronous calls:
-//! 1. `plan(ids, cache, now)`: text of URLs still needed (cache misses only).
+//! 1. `plan(ids, cache, now, faceit)`: text of URLs still needed (cache misses only).
 //!    Steam URLs carry `{KEY}` instead of the key; JS substitutes it at fetch time.
+//!    With `faceit`, round 1 also has the FACEIT lookup per player (`game_player_id`).
 //! 2. JS fetches them (concurrency 4, retry with backoff on 429/5xx).
-//! 3. `evaluate(ids, cache, responses, now, key)`: replays the responses
-//!    through the same orchestrator and returns one `ID<TAB>level` line per ID.
+//!
+//! 2b. (FACEIT only) `plan_faceit_bans(ids, cache, round1_responses, now)`: the bans URLs,
+//!    which need the `player_id` from round 1. JS fetches them too, with the FACEIT key in
+//!    the `Authorization: Bearer` header (never in the URL, never in Rust).
+//!
+//! 3. `evaluate(ids, cache, responses, now, key, faceit)`: replays all responses (both
+//!    rounds) through the same orchestrator and returns one `ID<TAB>level` line per ID.
 //!
 //! Text formats (all lines end with `\n`):
 //! - ids: one player ID per line; blank lines ignored.
@@ -41,8 +47,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::cache::{Cache, Clock};
+use crate::faceit::{FaceitBan, FaceitClient, FaceitError};
 use crate::profile::{parse_profile, GcProfile};
-use crate::rules::{evaluate as evaluate_rules, Level, Reason, RulesConfig, SteamFacts, Verdict};
+use crate::rules::{
+    evaluate_with_faceit, FaceitFacts, Level, Reason, RulesConfig, SteamFacts, Verdict,
+};
 use crate::steam::{HttpGet, HttpResponse, Lookup, SteamClient, SteamError, TransportError};
 use crate::ui::model::reason_text;
 
@@ -145,6 +154,8 @@ pub struct Orchestrator<H: HttpGet, C: Clock + Clone> {
     paused_until: Option<u64>,
     /// Pause length recorded during the current pass.
     last_pause: Option<u64>,
+    /// Whether the FACEIT ban signal is on (the JS side holds the key; see `faceit`).
+    faceit: bool,
 }
 
 impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
@@ -158,7 +169,14 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             cache,
             paused_until: None,
             last_pause: None,
+            faceit: false,
         }
+    }
+
+    /// Turns the FACEIT signal on. Off by default: no FACEIT URL is planned or evaluated.
+    pub fn with_faceit(mut self, enabled: bool) -> Self {
+        self.faceit = enabled;
+        self
     }
 
     /// Checks every ID and returns one result per ID, in input order.
@@ -232,9 +250,20 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             Ok(facts) => facts,
             Err(e) => return Outcome::Error(self.steam_error_kind(e)),
         };
+        let faceit = if self.faceit {
+            match self.faceit_bans(id) {
+                Ok(bans) => Some(FaceitFacts {
+                    bans,
+                    now_secs: self.clock.now_secs(),
+                }),
+                Err(kind) => return Outcome::Error(kind),
+            }
+        } else {
+            None
+        };
         let private_games = games == Lookup::InsufficientData;
         let facts = SteamFacts { bans, games };
-        let verdict = evaluate_rules(&profile, &facts, &self.config.rules);
+        let verdict = evaluate_with_faceit(&profile, &facts, faceit, &self.config.rules);
         if verdict.level == Level::None && private_games {
             Outcome::Insufficient
         } else {
@@ -261,6 +290,25 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             }
             _ => Err(ErrorKind::Unavailable),
         }
+    }
+
+    /// FACEIT lookup, then bans for the player it resolves to. No profile means no bans.
+    /// A 403 is `Unavailable` here: the JS side reports the refused FACEIT key.
+    fn faceit_bans(&mut self, id: &str) -> Result<Vec<FaceitBan>, ErrorKind> {
+        let result = {
+            let client = FaceitClient::new(&self.http);
+            client.lookup(id).and_then(|player| match player {
+                Some(player_id) => FaceitClient::new(&self.http).bans(&player_id),
+                None => Ok(Vec::new()),
+            })
+        };
+        result.map_err(|e| match e {
+            FaceitError::RateLimited { retry_after_secs } => {
+                self.pause(retry_after_secs);
+                ErrorKind::RateLimited
+            }
+            _ => ErrorKind::Unavailable,
+        })
     }
 
     fn steam_error_kind(&mut self, e: SteamError) -> ErrorKind {
@@ -465,6 +513,15 @@ fn encode_reason(r: &Reason) -> String {
             format!("new,{account_months},{cs2_minutes}")
         }
         Reason::StatsOutlier { kdr, threshold } => format!("kdr,{kdr},{threshold}"),
+        Reason::FaceitBan { ban_reason, active } => {
+            let act = match active {
+                Some(true) => "1",
+                Some(false) => "0",
+                None => "-",
+            };
+            let reason = ban_reason.as_deref().map_or_else(|| "-".to_string(), hex);
+            format!("ffb,{act},{reason}")
+        }
     }
 }
 
@@ -486,8 +543,33 @@ fn decode_reason(s: &str) -> Option<Reason> {
             kdr: k.parse().ok()?,
             threshold: t.parse().ok()?,
         }),
+        ["ffb", a, r] => Some(Reason::FaceitBan {
+            active: match *a {
+                "1" => Some(true),
+                "0" => Some(false),
+                "-" => None,
+                _ => return None,
+            },
+            ban_reason: if *r == "-" { None } else { Some(unhex(r)?) },
+        }),
         _ => None,
     }
+}
+
+/// Hex of the UTF-8 bytes: the FACEIT reason may hold `,` `;` `|`, which the cache format uses.
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<String> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// Cache value codec (`Cache::save_to_string` / `load_from_string`).
@@ -545,7 +627,7 @@ impl HttpGet for Recorder {
 
 /// URLs still needed: the GC page plus Steam bans and games for each valid cache miss.
 /// Duplicates are dropped; order follows the input.
-fn plan_urls(ids: &[String], cache: &Cache<Outcome, FixedClock>) -> Vec<String> {
+fn plan_urls(ids: &[String], cache: &Cache<Outcome, FixedClock>, faceit: bool) -> Vec<String> {
     let rec = Recorder::default();
     let mut urls = Vec::new();
     for id in ids {
@@ -556,24 +638,75 @@ fn plan_urls(ids: &[String], cache: &Cache<Outcome, FixedClock>) -> Vec<String> 
         let client = SteamClient::new(&rec, KEY_PLACEHOLDER);
         let _ = client.bans(id);
         let _ = client.owned_games(id);
+        if faceit {
+            let _ = FaceitClient::new(&rec).lookup(id);
+        }
         urls.extend(rec.0.borrow_mut().drain(..));
     }
+    dedupe(urls)
+}
+
+/// URLs for FACEIT bans, round 2. Only players whose lookup answer (in `replay`) names a `player_id` get one.
+fn plan_faceit_bans_urls(
+    ids: &[String],
+    cache: &Cache<Outcome, FixedClock>,
+    replay: &Replay,
+) -> Vec<String> {
+    let rec = Recorder::default();
+    let mut urls = Vec::new();
+    for id in ids {
+        if !valid_id(id) || cache.get(id).is_some() {
+            continue;
+        }
+        if let Ok(Some(player_id)) = FaceitClient::new(replay).lookup(id) {
+            let _ = FaceitClient::new(&rec).bans(&player_id);
+            urls.extend(rec.0.borrow_mut().drain(..));
+        }
+    }
+    dedupe(urls)
+}
+
+fn dedupe(mut urls: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     urls.retain(|u| seen.insert(u.clone()));
     urls
 }
 
-/// Bridge step 1 (no network). Returns the URLs to fetch, one per line.
+fn lines_of(urls: &[String]) -> String {
+    urls.iter().map(|u| format!("{u}\n")).collect()
+}
+
+/// Bridge step 1 (no network). Returns the URLs to fetch, one per line. With `faceit`, also
+/// the FACEIT lookup per player (round 1); the bans URLs come from `plan_faceit_bans` (round 2).
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
-pub fn plan(ids_text: &str, cache_text: &str, now_secs: u32) -> String {
+pub fn plan(ids_text: &str, cache_text: &str, now_secs: u32, faceit: bool) -> String {
     let Ok(cache) = load_cache(cache_text, u64::from(now_secs)) else {
         return err_text("bad cache text");
     };
-    let ids = parse_ids(ids_text);
-    plan_urls(&ids, &cache)
-        .iter()
-        .map(|u| format!("{u}\n"))
-        .collect()
+    lines_of(&plan_urls(&parse_ids(ids_text), &cache, faceit))
+}
+
+/// Bridge step 1b (no network), FACEIT round 2. `responses_text` holds the round-1 answers
+/// (same format as `evaluate`). Returns the bans URLs, one per line.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn plan_faceit_bans(
+    ids_text: &str,
+    cache_text: &str,
+    responses_text: &str,
+    now_secs: u32,
+) -> String {
+    let now = u64::from(now_secs);
+    let (Ok(cache), Ok(replay)) = (
+        load_cache(cache_text, now),
+        build_replay(responses_text, ""),
+    ) else {
+        return err_text("bad cache or responses text");
+    };
+    lines_of(&plan_faceit_bans_urls(
+        &parse_ids(ids_text),
+        &cache,
+        &replay,
+    ))
 }
 
 /// Replays JS-collected responses. Request URLs are normalised to the placeholder
@@ -601,6 +734,27 @@ fn normalise_url(url: &str, key: &str) -> String {
     }
 }
 
+/// Parses round answers into a replay table keyed by normalised URL (first answer per URL wins).
+fn build_replay(responses_text: &str, key: &str) -> Result<Replay, String> {
+    let mut responses = HashMap::new();
+    for r in parse_responses(responses_text)? {
+        let mut headers = Vec::new();
+        if let Some(v) = r.retry_after {
+            headers.push(("Retry-After".to_string(), v));
+        }
+        let http = HttpResponse {
+            status: r.status,
+            headers,
+            body: r.body,
+        };
+        responses.entry(normalise_url(&r.url, key)).or_insert(http);
+    }
+    Ok(Replay {
+        key: key.to_string(),
+        responses,
+    })
+}
+
 /// Third column of an `evaluate` line: the reason texts joined by ` · `, escaped. Empty for non-verdicts.
 fn reasons_column(o: &Outcome) -> String {
     match o {
@@ -623,9 +777,9 @@ fn outcome_text(o: &Outcome) -> &'static str {
 /// Line that separates the verdict lines from the updated cache text in `evaluate` output.
 pub const CACHE_SEPARATOR: &str = "---CACHE---\n";
 
-/// Bridge step 2 (no network). Replays the responses through the orchestrator and
-/// returns `ID<TAB>level` per ID, then `CACHE_SEPARATOR`, then the updated cache text.
-/// The key is used only to match URLs.
+/// Bridge step 2 (no network). Replays the responses (both FACEIT rounds included) through
+/// the orchestrator and returns `ID<TAB>level` per ID, then `CACHE_SEPARATOR`, then the
+/// updated cache text. The Steam key is used only to match URLs; `faceit` turns the FACEIT signal on.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn evaluate(
     ids_text: &str,
@@ -633,32 +787,18 @@ pub fn evaluate(
     responses_text: &str,
     now_secs: u32,
     key: &str,
+    faceit: bool,
 ) -> String {
     let now = u64::from(now_secs);
     let Ok(cache) = load_cache(cache_text, now) else {
         return err_text("bad cache text");
     };
-    let Ok(fetched) = parse_responses(responses_text) else {
+    let replay = build_replay(responses_text, key);
+    let Ok(replay) = replay else {
         return err_text("bad responses text");
     };
-    let mut responses = HashMap::new();
-    for r in fetched {
-        let mut headers = Vec::new();
-        if let Some(v) = r.retry_after {
-            headers.push(("Retry-After".to_string(), v));
-        }
-        let http = HttpResponse {
-            status: r.status,
-            headers,
-            body: r.body,
-        };
-        responses.entry(normalise_url(&r.url, key)).or_insert(http);
-    }
-    let replay = Replay {
-        key: key.to_string(),
-        responses,
-    };
-    let mut orchestrator = Orchestrator::new(replay, key, Config::default(), FixedClock(now));
+    let mut orchestrator =
+        Orchestrator::new(replay, key, Config::default(), FixedClock(now)).with_faceit(faceit);
     orchestrator.cache = cache;
     let pass = orchestrator.run_pass(&parse_ids(ids_text));
     let mut out: String = pass
@@ -1063,7 +1203,7 @@ mod bridge_tests {
     }
 
     fn plan_lines(ids: &str, cache: &str) -> Vec<String> {
-        plan(ids, cache, 1_000)
+        plan(ids, cache, 1_000, false)
             .lines()
             .map(str::to_string)
             .collect()
@@ -1073,7 +1213,14 @@ mod bridge_tests {
     fn run_bridge(ids: &str, cache: &str, f: impl Fn(&str) -> FetchedResponse) -> String {
         let urls = plan_lines(ids, cache);
         let fetched: Vec<FetchedResponse> = urls.iter().map(|u| f(u)).collect();
-        evaluate(ids, cache, &format_responses(&fetched), 1_000, SECRET)
+        evaluate(
+            ids,
+            cache,
+            &format_responses(&fetched),
+            1_000,
+            SECRET,
+            false,
+        )
     }
 
     fn cache_with(id: &str, outcome: Outcome) -> String {
@@ -1258,6 +1405,7 @@ mod bridge_tests {
             "",
             1_000,
             SECRET,
+            false,
         );
         assert_eq!(
             verdict_section(&out),
@@ -1287,6 +1435,7 @@ mod bridge_tests {
             "",
             1_000,
             SECRET,
+            false,
         );
         assert_eq!(
             verdict_section(&out),
@@ -1301,13 +1450,13 @@ mod bridge_tests {
             reasons: vec![],
         });
         let cache = cache_with("1000001", verdict);
-        let out = evaluate("1000001", &cache, "", 1_000, SECRET);
+        let out = evaluate("1000001", &cache, "", 1_000, SECRET, false);
         assert_eq!(verdict_section(&out), "1000001\talert\t\n");
     }
 
     #[test]
     fn missing_response_is_error_and_key_never_echoed() {
-        let out = evaluate("1000001", "", "", 1_000, SECRET);
+        let out = evaluate("1000001", "", "", 1_000, SECRET, false);
         assert_eq!(verdict_section(&out), "1000001\terror\t\n");
         assert!(!out.contains(SECRET));
     }
@@ -1344,14 +1493,263 @@ mod bridge_tests {
 
     #[test]
     fn malformed_responses_return_err_text() {
-        let out = evaluate("1000001", "", "garbage", 1_000, SECRET);
+        let out = evaluate("1000001", "", "garbage", 1_000, SECRET, false);
         assert!(out.starts_with("!ERR\t"), "{out}");
     }
 
     #[test]
     fn malformed_cache_text_returns_err_text() {
-        let out = evaluate("1000001", "nonsense", "", 1_000, SECRET);
+        let out = evaluate("1000001", "nonsense", "", 1_000, SECRET, false);
         assert!(out.starts_with("!ERR\t"), "{out}");
-        assert!(plan("1000001", "nonsense", 1_000).starts_with("!ERR\t"));
+        assert!(plan("1000001", "nonsense", 1_000, false).starts_with("!ERR\t"));
+    }
+}
+
+#[cfg(test)]
+mod faceit_tests {
+    use super::*;
+    use crate::faceit::BASE_URL as FACEIT_BASE;
+    use crate::steam::{HttpResponse, TransportError};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    const KEY: &str = "SECRETKEY-XYZ";
+    const ID: &str = "76561190000000001";
+    const PLAYER: &str = "pid-abc-123";
+    const BANS_OK: &str = r#"{"players":[{"VACBanned":false,"CommunityBanned":false}]}"#;
+    const GAMES_OK: &str =
+        r#"{"response":{"game_count":5,"games":[{"appid":730,"playtime_forever":6000}]}}"#;
+    const GC_HTML: &str = r#"<html><body><div>
+<div><span>Steam ID 64</span><span>76561190000000001</span></div>
+<div><span>Tempo de conta da Steam</span><span>40 meses</span></div>
+<div><span>K/D</span><span>???</span></div>
+<div><span>5</span> <span>Partidas</span></div>
+</div></body></html>"#;
+
+    fn resp(url: &str, status: u16, retry_after: Option<&str>, body: &str) -> FetchedResponse {
+        FetchedResponse {
+            url: url.to_string(),
+            status,
+            retry_after: retry_after.map(str::to_string),
+            body: body.to_string(),
+        }
+    }
+
+    /// Round-1 answer for every Steam, GC and FACEIT lookup URL of a healthy player.
+    fn round1(url: &str) -> FetchedResponse {
+        if url.starts_with(GC_PROFILE_BASE) {
+            resp(url, 200, None, GC_HTML)
+        } else if url.contains("GetPlayerBans") {
+            resp(url, 200, None, BANS_OK)
+        } else if url.contains("GetOwnedGames") {
+            resp(url, 200, None, GAMES_OK)
+        } else {
+            resp(url, 200, None, &format!(r#"{{"player_id":"{PLAYER}"}}"#))
+        }
+    }
+
+    fn ban_body(reason: &str, ban_end: u64) -> String {
+        format!(r#"{{"start":0,"end":1,"items":[{{"reason":"{reason}","banEnd":{ban_end}}}]}}"#)
+    }
+
+    fn joined(responses: &[FetchedResponse]) -> String {
+        format_responses(responses)
+    }
+
+    /// Plan round 1 (faceit on), answer it with `round1`, then plan round 2 for the bans.
+    /// Returns the full responses text (both rounds) and the round-2 URLs.
+    fn two_rounds(
+        ids: &str,
+        answer_bans: impl Fn(&str) -> FetchedResponse,
+    ) -> (String, Vec<String>) {
+        let urls1: Vec<String> = plan(ids, "", 1_000, true)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let mut all: Vec<FetchedResponse> = urls1.iter().map(|u| round1(u)).collect();
+        let text1 = joined(&all);
+        let urls2: Vec<String> = plan_faceit_bans(ids, "", &text1, 1_000)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        all.extend(urls2.iter().map(|u| answer_bans(u)));
+        (joined(&all), urls2)
+    }
+
+    fn verdict_fields(out: &str) -> Vec<Vec<String>> {
+        verdict_lines(out)
+            .into_iter()
+            .map(|l| l.split('\t').map(str::to_string).collect())
+            .collect()
+    }
+
+    fn verdict_lines(out: &str) -> Vec<String> {
+        out.split(CACHE_SEPARATOR)
+            .next()
+            .unwrap()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn plan_adds_faceit_lookup_without_any_key() {
+        let out = plan(ID, "", 1_000, true);
+        let lookup = format!("{FACEIT_BASE}/players?game=cs2&game_player_id={ID}");
+        assert!(out.lines().any(|l| l == lookup), "{out}");
+        assert!(!out.contains(KEY));
+        assert!(out
+            .lines()
+            .filter(|l| l.contains("faceit"))
+            .all(|l| !l.contains("{KEY}")));
+    }
+
+    #[test]
+    fn plan_has_no_faceit_urls_when_key_not_configured() {
+        let out = plan(ID, "", 1_000, false);
+        assert!(!out.contains("open.faceit.com"));
+    }
+
+    #[test]
+    fn faceit_bans_url_is_planned_only_after_lookup_answers() {
+        let text1 = joined(&[round1(&format!(
+            "{FACEIT_BASE}/players?game=cs2&game_player_id={ID}"
+        ))]);
+        let out = plan_faceit_bans(ID, "", &text1, 1_000);
+        assert_eq!(out, format!("{FACEIT_BASE}/players/{PLAYER}/bans\n"));
+        // No lookup answer, no bans URL.
+        assert_eq!(plan_faceit_bans(ID, "", "", 1_000), "");
+    }
+
+    #[test]
+    fn faceit_ban_alerts_through_the_two_round_bridge() {
+        let (responses, _) = two_rounds(ID, |u| resp(u, 200, None, &ban_body("Cheating", 2_000)));
+        let out = evaluate(ID, "", &responses, 1_000, KEY, true);
+        let fields = verdict_fields(&out);
+        assert_eq!(fields[0][1], "alert", "{out}");
+        assert!(fields[0][2].contains("Banido na FACEIT: Cheating"), "{out}");
+    }
+
+    #[test]
+    fn faceit_disabled_gives_no_faceit_signal_even_with_ban_in_responses() {
+        let (responses, _) = two_rounds(ID, |u| resp(u, 200, None, &ban_body("Cheating", 2_000)));
+        let out = evaluate(ID, "", &responses, 1_000, KEY, false);
+        assert_eq!(verdict_fields(&out)[0][1], "none", "{out}");
+    }
+
+    #[test]
+    fn player_without_faceit_profile_is_not_suspicious() {
+        // Round 1 with the lookup answering 404: no bans URL is planned, and the verdict stays clean.
+        let round1_text = joined(
+            &plan(ID, "", 1_000, true)
+                .lines()
+                .map(|u| {
+                    if u.contains("game_player_id") {
+                        resp(u, 404, None, "")
+                    } else {
+                        round1(u)
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert!(plan_faceit_bans(ID, "", &round1_text, 1_000).is_empty());
+        let out = evaluate(ID, "", &round1_text, 1_000, KEY, true);
+        assert_eq!(verdict_fields(&out)[0][1], "none", "{out}");
+    }
+
+    #[test]
+    fn faceit_403_is_error_not_cached_and_key_never_echoed() {
+        let (responses, _) = two_rounds(ID, |u| resp(u, 403, None, "Forbidden"));
+        let out = evaluate(ID, "", &responses, 1_000, KEY, true);
+        assert_eq!(verdict_fields(&out)[0][1], "error", "{out}");
+        assert!(!out.contains(KEY));
+        let cache = out.split(CACHE_SEPARATOR).nth(1).unwrap_or("");
+        assert!(!cache.contains(ID), "errors must not be cached: {out}");
+    }
+
+    #[test]
+    fn faceit_ban_reason_with_separators_survives_cache_codec() {
+        let o = Outcome::Verdict(Verdict {
+            level: Level::Alert,
+            reasons: vec![Reason::FaceitBan {
+                ban_reason: Some("a,b;c|d é".into()),
+                active: Some(false),
+            }],
+        });
+        assert_eq!(decode_outcome(&encode_outcome(&o)), Some(o));
+        let none = Outcome::Verdict(Verdict {
+            level: Level::Alert,
+            reasons: vec![Reason::FaceitBan {
+                ban_reason: None,
+                active: None,
+            }],
+        });
+        assert_eq!(decode_outcome(&encode_outcome(&none)), Some(none));
+    }
+
+    #[test]
+    fn faceit_429_pauses_the_whole_client() {
+        struct Route {
+            calls: RefCell<Vec<String>>,
+        }
+        impl HttpGet for Route {
+            fn get(&self, url: &str) -> Result<HttpResponse, TransportError> {
+                self.calls.borrow_mut().push(url.to_string());
+                let (status, headers, body) = if url.contains("/players?game=cs2") {
+                    (
+                        429,
+                        vec![("Retry-After".to_string(), "30".to_string())],
+                        String::new(),
+                    )
+                } else if url.starts_with(GC_PROFILE_BASE) {
+                    (200, vec![], GC_HTML.to_string())
+                } else if url.contains("GetPlayerBans") {
+                    (200, vec![], BANS_OK.to_string())
+                } else {
+                    (200, vec![], GAMES_OK.to_string())
+                };
+                Ok(HttpResponse {
+                    status,
+                    headers,
+                    body,
+                })
+            }
+        }
+        #[derive(Clone)]
+        struct Clk(Rc<Cell<u64>>);
+        impl Clock for Clk {
+            fn now_secs(&self) -> u64 {
+                self.0.get()
+            }
+        }
+        let route = Route {
+            calls: RefCell::new(vec![]),
+        };
+        let mut o = Orchestrator::new(
+            &route,
+            KEY,
+            Config::default(),
+            Clk(Rc::new(Cell::new(1_000))),
+        )
+        .with_faceit(true);
+        let pass = o.run_pass(&[
+            "76561190000000001".to_string(),
+            "76561190000000002".to_string(),
+        ]);
+        assert_eq!(
+            pass.results[0].outcome,
+            Outcome::Error(ErrorKind::RateLimited)
+        );
+        assert_eq!(
+            pass.results[1].outcome,
+            Outcome::Error(ErrorKind::Unavailable)
+        );
+        assert!(!route
+            .calls
+            .borrow()
+            .iter()
+            .any(|u| u.contains("76561190000000002")));
+        assert_eq!(pass.stats.paused_for_secs, Some(30));
     }
 }

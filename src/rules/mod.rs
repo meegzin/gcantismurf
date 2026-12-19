@@ -1,6 +1,7 @@
 //! Regras de suspeita (TASK-005). Avaliação pura: sem I/O, sem relógio, sem rede.
 //! Os limiares são provisórios (TBD, product owner) e vivem em `RulesConfig`.
 
+use crate::faceit::FaceitBan;
 use crate::profile::model::GcProfile;
 use crate::steam::model::{Bans, Lookup, OwnedGames};
 
@@ -30,6 +31,11 @@ pub enum Reason {
         kdr: f64,
         threshold: f64,
     },
+    /// Ban registrado na FACEIT (TASK-014). `active` é `None` quando a resposta não traz o fim do ban.
+    FaceitBan {
+        ban_reason: Option<String>,
+        active: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +49,14 @@ pub struct Verdict {
 pub struct SteamFacts {
     pub bans: Bans,
     pub games: Lookup<OwnedGames>,
+}
+
+/// Dados da FACEIT já lidos. `None` na avaliação significa "sem chave" ou "jogador sem perfil FACEIT".
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceitFacts {
+    pub bans: Vec<FaceitBan>,
+    /// Instante da checagem (unix s), para decidir se um ban com fim ainda está ativo.
+    pub now_secs: u64,
 }
 
 /// Limiares e tabela de níveis. Todos os valores são provisórios.
@@ -62,6 +76,8 @@ pub struct RulesConfig {
     pub stats_level: Level,
     /// Quantos motivos (sinais) somados elevam o veredito a alerta. TBD (product owner)
     pub signals_for_alert: usize,
+    /// Nível de qualquer ban registrado na FACEIT. Decisão do product owner (TASK-014): alerta.
+    pub faceit_ban_level: Level,
 }
 
 impl Default for RulesConfig {
@@ -74,6 +90,7 @@ impl Default for RulesConfig {
             new_account_level: Level::Warning, // TBD (product owner)
             stats_level: Level::Warning,       // TBD (product owner)
             signals_for_alert: 2,              // TBD (product owner)
+            faceit_ban_level: Level::Alert,    // Decisão do product owner (TASK-014)
         }
     }
 }
@@ -82,9 +99,20 @@ impl Default for RulesConfig {
 /// elevado a alerta quando o número de motivos atinge `signals_for_alert`.
 /// Dados ausentes (`None`, `InsufficientData`) nunca geram sinal.
 pub fn evaluate(profile: &GcProfile, steam: &SteamFacts, config: &RulesConfig) -> Verdict {
+    evaluate_with_faceit(profile, steam, None, config)
+}
+
+/// Como `evaluate`, com o sinal de ban da FACEIT (padrão 4, TASK-014). `None` não gera sinal.
+pub fn evaluate_with_faceit(
+    profile: &GcProfile,
+    steam: &SteamFacts,
+    faceit: Option<FaceitFacts>,
+    config: &RulesConfig,
+) -> Verdict {
     let mut signals: Vec<(Reason, Level)> = ban_signals(&steam.bans, config);
     signals.extend(new_account_signal(profile, &steam.games, config));
     signals.extend(stats_signal(profile, config));
+    signals.extend(faceit.as_ref().and_then(|f| faceit_signal(f, config)));
 
     let mut level = signals.iter().map(|(_, l)| *l).max().unwrap_or(Level::None);
     if !signals.is_empty() && signals.len() >= config.signals_for_alert {
@@ -155,6 +183,24 @@ fn stats_signal(profile: &GcProfile, config: &RulesConfig) -> Option<(Reason, Le
             config.stats_level,
         )
     })
+}
+
+/// Padrão 4: ban na FACEIT. Qualquer ban registrado gera o sinal (decisão do product owner).
+/// Prefere um ban ativo, ou o primeiro quando nenhum está ativo.
+fn faceit_signal(facts: &FaceitFacts, config: &RulesConfig) -> Option<(Reason, Level)> {
+    let is_active = |b: &FaceitBan| b.ends_at_secs.is_none_or(|end| end > facts.now_secs);
+    let ban = facts
+        .bans
+        .iter()
+        .find(|b| is_active(b))
+        .or(facts.bans.first())?;
+    Some((
+        Reason::FaceitBan {
+            ban_reason: ban.ban_reason.clone(),
+            active: ban.ends_at_secs.map(|end| end > facts.now_secs),
+        },
+        config.faceit_ban_level,
+    ))
 }
 
 #[cfg(test)]
@@ -427,5 +473,106 @@ mod tests {
             &cfg(),
         );
         assert_eq!(v.level, Level::None);
+    }
+
+    fn faceit_facts(bans: Vec<FaceitBan>, now_secs: u64) -> FaceitFacts {
+        FaceitFacts { bans, now_secs }
+    }
+
+    fn ban(reason: &str, ends_at_secs: Option<u64>) -> FaceitBan {
+        FaceitBan {
+            ban_reason: Some(reason.to_string()),
+            ends_at_secs,
+        }
+    }
+
+    #[test]
+    fn faceit_ban_alerts_with_reason_faceit_ban() {
+        let facts = faceit_facts(vec![ban("Cheating", Some(2_000))], 1_000);
+        let v = evaluate_with_faceit(
+            &profile(None, None),
+            &steam(clean_bans(), Lookup::InsufficientData),
+            Some(facts),
+            &cfg(),
+        );
+        assert_eq!(v.level, Level::Alert);
+        assert!(v.reasons.contains(&Reason::FaceitBan {
+            ban_reason: Some("Cheating".into()),
+            active: Some(true),
+        }));
+    }
+
+    #[test]
+    fn faceit_ban_past_its_end_is_still_a_signal_marked_expired() {
+        let facts = faceit_facts(vec![ban("Cheating", Some(500))], 1_000);
+        let v = evaluate_with_faceit(
+            &profile(None, None),
+            &steam(clean_bans(), Lookup::InsufficientData),
+            Some(facts),
+            &cfg(),
+        );
+        assert_eq!(v.level, Level::Alert);
+        assert!(v.reasons.contains(&Reason::FaceitBan {
+            ban_reason: Some("Cheating".into()),
+            active: Some(false),
+        }));
+    }
+
+    #[test]
+    fn faceit_ban_without_end_time_has_unknown_activity() {
+        let facts = faceit_facts(vec![ban("Cheating", None)], 1_000);
+        let v = evaluate_with_faceit(
+            &profile(None, None),
+            &steam(clean_bans(), Lookup::InsufficientData),
+            Some(facts),
+            &cfg(),
+        );
+        assert!(v.reasons.contains(&Reason::FaceitBan {
+            ban_reason: Some("Cheating".into()),
+            active: None,
+        }));
+    }
+
+    #[test]
+    fn faceit_without_bans_gives_no_faceit_signal() {
+        let facts = faceit_facts(vec![], 1_000);
+        let v = evaluate_with_faceit(
+            &profile(None, None),
+            &steam(clean_bans(), Lookup::InsufficientData),
+            Some(facts),
+            &cfg(),
+        );
+        assert_eq!(v.level, Level::None);
+        assert!(!v
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::FaceitBan { .. })));
+    }
+
+    #[test]
+    fn player_not_on_faceit_or_key_not_configured_gives_no_signal() {
+        // `None` covers both "no FACEIT key" and "player has no FACEIT profile".
+        let v = evaluate_with_faceit(
+            &profile(None, None),
+            &steam(clean_bans(), Lookup::InsufficientData),
+            None,
+            &cfg(),
+        );
+        assert_eq!(v.level, Level::None);
+        assert!(v.reasons.is_empty());
+    }
+
+    #[test]
+    fn faceit_ban_level_is_configurable() {
+        let mut config = cfg();
+        config.faceit_ban_level = Level::Warning;
+        let facts = faceit_facts(vec![ban("Cheating", None)], 1_000);
+        let v = evaluate_with_faceit(
+            &profile(None, None),
+            &steam(clean_bans(), Lookup::InsufficientData),
+            Some(facts),
+            &config,
+        );
+        assert_eq!(v.level, Level::Warning);
     }
 }

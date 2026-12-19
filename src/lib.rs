@@ -2,6 +2,7 @@
 use wasm_bindgen::prelude::*;
 
 pub mod cache;
+pub mod faceit;
 pub mod lobby;
 pub mod orchestrator;
 pub mod profile;
