@@ -1,3 +1,7 @@
+pub mod cache;
+pub mod profile;
+pub mod steam;
+
 /// Answers the extension's `ping` message.
 pub fn ping() -> &'static str {
     "pong"
