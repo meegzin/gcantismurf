@@ -3,6 +3,7 @@ use wasm_bindgen::prelude::*;
 
 pub mod cache;
 pub mod profile;
+pub mod rules;
 pub mod steam;
 
 /// Answers the extension's `ping` message. Exported to JS when built for wasm32.
