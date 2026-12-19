@@ -12,7 +12,8 @@
   ],
   "host_permissions": [
     "https://gamersclub.com.br/*",
-    "https://api.steampowered.com/*"
+    "https://api.steampowered.com/*",
+    "https://open.faceit.com/*"
   ],
   "content_scripts": [
     {
