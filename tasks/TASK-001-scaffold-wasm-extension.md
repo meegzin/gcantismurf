@@ -1,8 +1,7 @@
 ---
 id: TASK-001
 title: "[FEAT] Criar workspace Rust para WASM com shell MV3 (1/12)"
-status: in-progress
-parked: "Falta gerar o glue JS: instalar wasm-bindgen-cli 0.2.130 (lib já compila para wasm32)"
+status: done
 parent: docs/product/gc-background-check.md#scope
 labels: [extension, rust, wasm]
 priority: 3
@@ -46,6 +45,8 @@ PR estimada: ~300 linhas de produção (orçamento 400 por card).
 Fora de escopo: qualquer lógica de checagem de jogador.
 
 ## Attention points
+
+- Critérios de borda não verificados no TASK-001: mensagem clara quando o target wasm32 falta, e build reprodutível (mesmo hash em dois builds).
 
 - Pedir aprovação de cada crate e versão antes de editar `Cargo.toml`.
 - O service worker do MV3 é encerrado pelo navegador quando ocioso: nenhum estado pode viver só em memória.

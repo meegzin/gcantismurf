@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "description": "Development shell for the Rust/WASM background check.",
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "permissions": []
 }
