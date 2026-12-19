@@ -13,4 +13,4 @@
 - TASK-011 · [DX] Configurar validação cargo fmt, clippy e test (11/12) · done
 - TASK-012 · [DOC] README de instalação e aviso de termos (12/12) · done
 - TASK-013 · [FEAT] Extrair partidas recentes e avaliar desvio padrão (13/13) · canceled (fora do MVP)
-- TASK-014 · [FEAT] Alerta grave para jogador banido na FACEIT (14/14) · in-progress
+- TASK-014 · [FEAT] Alerta grave para jogador banido na FACEIT (14/14) · in-progress (parked)

@@ -6,6 +6,7 @@ parent: docs/product/gc-background-check.md#scope
 labels: [core, rules, network, faceit]
 priority: 3
 blocked_by: [TASK-005, TASK-007, TASK-009]
+parked: "Falta validar com chave FACEIT real: game_player_id aceita Steam ID 64 e nomes dos campos de ban (reason, type, banEnd) não foram conferidos"
 created: 2026-12-18
 ---
 
