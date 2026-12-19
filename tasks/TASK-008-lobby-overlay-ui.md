@@ -1,7 +1,7 @@
 ---
 id: TASK-008
 title: "[FEAT] Exibir selos e alerta de suspeito na lobby (8/12)"
-status: todo
+status: in-progress
 parent: docs/product/gc-background-check.md#acceptance-criteria
 labels: [ui, overlay]
 priority: 3
