@@ -274,8 +274,8 @@ const handlers = {
       await chrome.storage.local.set({ [RATE_LIMIT_UNTIL_KEY]: now + pass.retrySecs });
     }
     let problem = problemFor(allUrls, allFetched, results);
-    // A pass cut short by a 429 has no 429 in its skipped entries, so say rate_limited explicitly.
-    if (pass.limited && (problem === null || problem.code === "unavailable")) {
+    // Always the capped wait (pass.retrySecs), not the raw Retry-After: a Steam wait of hours is shown as the cap.
+    if (pass.limited && (problem === null || problem.code === "unavailable" || problem.code === "rate_limited")) {
       problem = { code: "rate_limited", retry: pass.retrySecs };
     }
     const faceitNotice = faceitNoticeFor(faceitOn, allUrls, allFetched);
