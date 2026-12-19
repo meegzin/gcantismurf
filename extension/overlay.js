@@ -43,13 +43,14 @@
     seal.setAttribute("aria-label", view.ariaLabel);
     seal.dataset.level = view.code;
     seal.appendChild(el("span", "", GLYPH[view.code] || "?")).setAttribute("aria-hidden", "true");
-    seal.appendChild(el("span", "", view.label));
+    // Only the glyph and colour show on the row; the text (label and reasons) is in the hover tooltip.
     if (reduceMotion.matches) seal.style.animation = "none";
 
     const tipId = `${PREFIX}-tip-${view.id}`;
     seal.setAttribute("aria-describedby", tipId);
     // The reasons (Rust view-model) when there are any; the generic line otherwise.
-    const tip = el("span", `${PREFIX}-tip`, view.reasons || TIP_TEXT[view.code] || "");
+    const detail = view.reasons || TIP_TEXT[view.code] || "";
+    const tip = el("span", `${PREFIX}-tip`, view.label ? `${view.label}. ${detail}` : detail);
     tip.id = tipId;
     tip.setAttribute("role", "tooltip");
 

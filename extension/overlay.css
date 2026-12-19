@@ -17,10 +17,12 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 8px;
+  min-width: 20px;
+  justify-content: center;
+  padding: 1px 6px;
   border: 2px solid transparent;
   border-radius: 999px;
-  font: 600 11px/14px system-ui, sans-serif;
+  font: 700 12px/16px system-ui, sans-serif;
   white-space: nowrap;
   cursor: help;
   animation: gcc-in 160ms ease-out;
