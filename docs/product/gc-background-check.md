@@ -33,6 +33,7 @@ Critérios escolhidos no sparring: **velocidade** e **cobertura**. Não há caso
   - Conta Steam nova combinada com poucas horas de CS2.
   - Estatísticas muito acima da média, quando visíveis no perfil GC.
 - Chave da Steam Web API informada pelo próprio usuário, guardada localmente.
+- Alerta grave (nível alerta, motivo "banido na FACEIT") quando o jogador tem ban registrado na FACEIT. A consulta usa a chave FACEIT do próprio usuário.
 - Dados vindos de duas fontes: o perfil GC (público ou visível ao usuário logado) e a Steam Web API.
 
 ### Out
@@ -44,6 +45,7 @@ Critérios escolhidos no sparring: **velocidade** e **cobertura**. Não há caso
 - Backend próprio para guardar a chave ou fazer proxy de requisições.
 - Navegadores fora da família Chromium (Firefox e outros não foram citados).
 - Padrão de desvio padrão de desempenho em partidas recentes. Fora do MVP por decisão do product owner: não há fonte legal e gratuita com várias partidas por jogador.
+- Usar endpoints da GamersClub que devolvem estatísticas ocultas para não-assinantes (ex.: `/api/box/history`). Isso contorna o paywall do serviço, e a extensão não faz isso.
 - Acesso a estatísticas que a GamersClub só mostra a assinantes (KDR, ADR, HS%, rating). Quando ocultas, o padrão correspondente simplesmente não é avaliado.
 
 ## Acceptance criteria
