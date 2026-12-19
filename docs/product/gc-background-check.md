@@ -32,7 +32,6 @@ Critérios escolhidos no sparring: **velocidade** e **cobertura**. Não há caso
   - Banimento VAC ou de comunidade na Steam (sinal objetivo, via Steam Web API).
   - Conta Steam nova combinada com poucas horas de CS2.
   - Estatísticas muito acima da média, quando visíveis no perfil GC.
-  - Desvio padrão muito alto de desempenho em partidas recentes, quando os dados estiverem disponíveis.
 - Chave da Steam Web API informada pelo próprio usuário, guardada localmente.
 - Dados vindos de duas fontes: o perfil GC (público ou visível ao usuário logado) e a Steam Web API.
 
@@ -44,6 +43,7 @@ Critérios escolhidos no sparring: **velocidade** e **cobertura**. Não há caso
 - Chave da Steam embutida na extensão.
 - Backend próprio para guardar a chave ou fazer proxy de requisições.
 - Navegadores fora da família Chromium (Firefox e outros não foram citados).
+- Padrão de desvio padrão de desempenho em partidas recentes. Fora do MVP por decisão do product owner: não há fonte legal e gratuita com várias partidas por jogador.
 - Acesso a estatísticas que a GamersClub só mostra a assinantes (KDR, ADR, HS%, rating). Quando ocultas, o padrão correspondente simplesmente não é avaliado.
 
 ## Acceptance criteria
@@ -72,7 +72,7 @@ Critérios escolhidos no sparring: **velocidade** e **cobertura**. Não há caso
 | Quais padrões geram **aviso** e quais geram **alerta**. | product owner | aberto |
 | Meta numérica de velocidade (proposta: até 2 s) e de cobertura (proposta: ≥ 90%). | product owner | aberto |
 | Validação de precisão: nenhum caso conhecido de smurf ou cheater foi fornecido. É preciso um conjunto de perfis rotulados para medir falsos positivos. | product owner | aberto — risco alto de acusar inocente |
-| Desvio padrão em partidas recentes: esse dado é visível sem assinatura? Se não for, o padrão sai do MVP. | product owner + tech lead | aberto |
+| Desvio padrão em partidas recentes: decidido fora do MVP. Reabrir só com uma fonte legal de histórico por jogador (ex.: API pública do Leetify, a verificar). | product owner | decidido — fora do MVP |
 | Perfil Steam privado: confirmar que é "dados insuficientes" e não sinal de suspeita. | product owner | aberto (proposta: insuficiente, não suspeito) |
 | Termos de uso da GamersClub e da Steam permitem a coleta automatizada da lobby? | product owner | aberto — bloqueante antes de publicar |
 | Validade do cache e limite de requisições por minuto para a Steam Web API. | tech lead | aberto |

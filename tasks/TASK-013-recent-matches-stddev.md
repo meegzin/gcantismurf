@@ -1,11 +1,12 @@
 ---
 id: TASK-013
 title: "[FEAT] Extrair partidas recentes e avaliar desvio padrão (13/13)"
-status: todo
+status: canceled
 parent: docs/product/gc-background-check.md#scope
 labels: [core, rules, parser]
 priority: 3
 blocked_by: [TASK-002, TASK-005]
+canceled_reason: "Padrão 4 fora do MVP por decisão do product owner; reabrir só com fonte legal de histórico por jogador"
 created: 2026-12-18
 ---
 
