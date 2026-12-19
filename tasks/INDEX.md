@@ -11,5 +11,5 @@
 - TASK-009 · [FEAT] Tela de configuração da chave Steam (9/12) · done
 - TASK-010 · [FEAT] Estados de falta de chave e erro de rede (10/12) · done
 - TASK-011 · [DX] Configurar validação cargo fmt, clippy e test (11/12) · done
-- TASK-012 · [DOC] README de instalação e aviso de termos (12/12) · todo
+- TASK-012 · [DOC] README de instalação e aviso de termos (12/12) · in-progress
 - TASK-013 · [FEAT] Extrair partidas recentes e avaliar desvio padrão (13/13) · todo
