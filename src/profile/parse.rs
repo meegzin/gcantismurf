@@ -26,8 +26,7 @@ pub fn parse_profile(html: &str) -> Result<GcProfile, ParseError> {
         losses: count_before(&lines, "Derrotas"),
     });
     Ok(GcProfile {
-        steam_id64: field(&lines, "Steam ID 64")
-            .filter(|v| v.chars().all(|c| c.is_ascii_digit())),
+        steam_id64: field(&lines, "Steam ID 64").filter(|v| v.chars().all(|c| c.is_ascii_digit())),
         steam_account_months: field(&lines, "Tempo de conta da Steam")
             .and_then(|v| v.split_whitespace().next()?.parse().ok()),
         registered_at: field(&lines, "Registrado em"),
@@ -145,7 +144,10 @@ mod tests {
 
     #[test]
     fn campo_ausente_nao_quebra_o_parse() {
-        let sem_idade = FIXTURE.replace("<div><span>Tempo de conta da Steam</span><span>42 meses</span></div>", "");
+        let sem_idade = FIXTURE.replace(
+            "<div><span>Tempo de conta da Steam</span><span>42 meses</span></div>",
+            "",
+        );
         let profile = parse_profile(&sem_idade).expect("deve ser Ok");
         assert_eq!(profile.steam_account_months, None);
         assert_eq!(profile.steam_id64.as_deref(), Some("76561190000000001"));

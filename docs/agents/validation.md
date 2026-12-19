@@ -18,9 +18,9 @@ Medição feita em uma máquina onde `rustfmt`/`clippy` foram instalados por `ru
 
 | Etapa | Comando | Passa hoje? |
 |---|---|---|
-| Formatação | `cargo fmt --check` | **Não** (ver Known failures) |
-| Lint | `cargo clippy --all-targets -- -D warnings` | **Não** (ver Known failures) |
-| Testes | `cargo test` | **Sim** (49 testes unitários) |
+| Formatação | `cargo fmt --check` | **Sim** |
+| Lint | `cargo clippy --all-targets -- -D warnings` | **Sim** |
+| Testes | `cargo test` | **Sim** (120 testes unitários) |
 | Build WASM | `cargo build --target wasm32-unknown-unknown` | **Sim** |
 
 ### 2. Pacote da extensão Chrome (`extension/`)
@@ -35,26 +35,19 @@ Fmt, clippy e test do pacote da extensão são os mesmos do crate (workspace 1);
 
 Nenhum comando de deploy ou publicação faz parte da validação.
 
-## Medição (2026-12-18, branch `TASK-011`, a partir de `06e13e6`)
+## Estado atual (2026-12-18, integração após TASK-010)
 
-- `cargo fmt --check`: exit 1. 38 blocos de diferença em 6 arquivos (`src/cache.rs`, `src/profile/parse.rs`, `src/rules/mod.rs`, `src/steam/client.rs`, `src/steam/json.rs`, `src/steam/model.rs`).
-- `cargo clippy --all-targets -- -D warnings`: exit 101. Lib: 2 erros (`src/rules/mod.rs`). Lib de testes: 3 erros (os 2 da lib + `src/cache.rs:172`). Warning de manifesto em `Cargo.toml`. Lista abaixo.
-- `cargo test`: exit 0. `49 passed; 0 failed`.
+- `cargo fmt --check`: exit 0.
+- `cargo clippy --all-targets -- -D warnings`: exit 0.
+- `cargo test`: exit 0, 120 passed.
 - `cargo build --target wasm32-unknown-unknown`: exit 0.
-- `bash scripts/build.sh`: exit 0, `[gc-check] OK`; gera `extension/pkg/` (ignorado pelo git).
+- `bash scripts/build.sh`: exit 0, `[gc-check] OK`.
 
-Nenhum arquivo de `src/`, `Cargo.toml` ou `extension/` foi alterado para esta medição.
+Correções aplicadas para zerar as falhas anteriores: `cargo fmt` em todo o crate; `bool::then` virou `then_some` em `src/rules/mod.rs`; `&String` virou `&str` em `src/cache.rs`; `wasm-bindgen` movido para `[target.'cfg(target_arch = "wasm32")'.dependencies]`, já que só o build WASM o usa.
 
-## Known failures (not yet fixed)
+## Known failures
 
-Registradas aqui e não corrigidas por este card (regra: não desligar a regra, corrigir em card próprio).
-
-1. **fmt** — `cargo fmt --check` falha em `src/cache.rs`, `src/profile/parse.rs`, `src/rules/mod.rs`, `src/steam/client.rs`, `src/steam/json.rs`, `src/steam/model.rs`. Correção: `cargo fmt` em um commit dedicado, sem outras mudanças.
-2. **clippy `unnecessary_lazy_evaluations`** (clippy: "unnecessary closure used with `bool::then`") — `src/rules/mod.rs:131` e `src/rules/mod.rs:142`.
-3. **clippy `ptr_arg`** (clippy: "writing `&String` instead of `&str`") — `src/cache.rs:172`.
-4. **clippy manifest** — `Cargo.toml:11`: dependência `wasm-bindgen` reportada como não usada pelo código Rust (`unused dependency`). Warning do lint de manifesto, emitido na mesma execução; não foi testado isoladamente se `-D warnings` o torna falha. Correção: remover a dependência se não for necessária, ou confirmar o uso.
-
-Os itens 2 e 3 são erros de clippy; o item 4 é warning do lint de manifesto. Após corrigir os itens 2 e 3, rodar clippy de novo: pode haver erros que hoje não aparecem.
+Nenhuma no momento.
 
 ## Fora desta validação
 

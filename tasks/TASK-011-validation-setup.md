@@ -1,12 +1,11 @@
 ---
 id: TASK-011
 title: "[DX] Configurar validação cargo fmt, clippy e test (11/12)"
-status: in-progress
+status: done
 parent: docs/product/gc-background-check.md#constraints--dependencies
 labels: [dx, ci, validation]
 priority: 3
 blocked_by: [TASK-001]
-parked: "fmt (38 hunks) e clippy -D warnings falham no código atual; decidir se abrir card de limpeza antes de fechar a validação"
 created: 2026-12-18
 ---
 

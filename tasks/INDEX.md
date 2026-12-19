@@ -10,6 +10,6 @@
 - TASK-008 · [FEAT] Exibir selos e alerta de suspeito na lobby (8/12) · done
 - TASK-009 · [FEAT] Tela de configuração da chave Steam (9/12) · done
 - TASK-010 · [FEAT] Estados de falta de chave e erro de rede (10/12) · done
-- TASK-011 · [DX] Configurar validação cargo fmt, clippy e test (11/12) · in-progress (parked)
+- TASK-011 · [DX] Configurar validação cargo fmt, clippy e test (11/12) · done
 - TASK-012 · [DOC] README de instalação e aviso de termos (12/12) · todo
 - TASK-013 · [FEAT] Extrair partidas recentes e avaliar desvio padrão (13/13) · todo

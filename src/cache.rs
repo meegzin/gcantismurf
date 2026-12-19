@@ -35,7 +35,11 @@ pub struct Cache<V: Clone, C: Clock> {
 
 impl<V: Clone, C: Clock> Cache<V, C> {
     pub fn new(ttl_secs: u64, clock: C) -> Self {
-        Self { ttl_secs, clock, entries: HashMap::new() }
+        Self {
+            ttl_secs,
+            clock,
+            entries: HashMap::new(),
+        }
     }
 
     fn is_fresh(&self, stored_at: u64) -> bool {
@@ -88,7 +92,12 @@ impl<V: Clone, C: Clock> Cache<V, C> {
         let mut out = format!("{FORMAT_HEADER}\n");
         for key in keys {
             let (value, at) = &self.entries[key];
-            out.push_str(&format!("{}\t{}\t{}\n", escape(key), at, escape(&enc(value))));
+            out.push_str(&format!(
+                "{}\t{}\t{}\n",
+                escape(key),
+                at,
+                escape(&enc(value))
+            ));
         }
         out
     }
@@ -149,7 +158,6 @@ fn unescape(s: &str) -> String {
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,8 +177,8 @@ mod tests {
         (FakeClock(t.clone()), t)
     }
 
-    fn enc(v: &String) -> String {
-        v.clone()
+    fn enc(v: &str) -> String {
+        v.to_string()
     }
     fn dec(s: &str) -> Option<String> {
         Some(s.to_string())
@@ -218,11 +226,14 @@ mod tests {
         let mut cache: Cache<String, _> = Cache::new(60, clock.clone());
         cache.insert("765\t1", "tab\nnew\\line".to_string());
         cache.insert("765002", "ok".to_string());
-        let text = cache.save_to_string(enc);
+        let text = cache.save_to_string(|v| enc(v));
         let restored: Cache<String, _> =
             Cache::load_from_string(&text, 60, clock, dec).expect("load");
         assert!(restored.get("765002").is_some());
-        assert_eq!(restored.get("765\t1").map(String::as_str), Some("tab\nnew\\line"));
+        assert_eq!(
+            restored.get("765\t1").map(String::as_str),
+            Some("tab\nnew\\line")
+        );
         assert_eq!(restored.len(), 2);
         t.set(1_030);
         assert!(restored.get("765002").is_some());
@@ -231,8 +242,7 @@ mod tests {
     #[test]
     fn load_rejects_unknown_format_version() {
         let (clock, _t) = fake();
-        let r: Result<Cache<String, _>, _> =
-            Cache::load_from_string("v0\n", 60, clock, dec);
+        let r: Result<Cache<String, _>, _> = Cache::load_from_string("v0\n", 60, clock, dec);
         assert!(r.is_err());
     }
 

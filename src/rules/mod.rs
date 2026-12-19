@@ -67,13 +67,13 @@ pub struct RulesConfig {
 impl Default for RulesConfig {
     fn default() -> Self {
         Self {
-            new_account_max_months: 3,   // TBD (product owner)
-            low_cs2_max_hours: 20,       // TBD (product owner)
-            kdr_outlier_min: 2.0,        // TBD (product owner)
-            ban_level: Level::Alert,     // TBD (product owner)
+            new_account_max_months: 3,         // TBD (product owner)
+            low_cs2_max_hours: 20,             // TBD (product owner)
+            kdr_outlier_min: 2.0,              // TBD (product owner)
+            ban_level: Level::Alert,           // TBD (product owner)
             new_account_level: Level::Warning, // TBD (product owner)
-            stats_level: Level::Warning, // TBD (product owner)
-            signals_for_alert: 2,        // TBD (product owner)
+            stats_level: Level::Warning,       // TBD (product owner)
+            signals_for_alert: 2,              // TBD (product owner)
         }
     }
 }
@@ -110,7 +110,9 @@ fn ban_signals(bans: &Bans, config: &RulesConfig) -> Vec<(Reason, Level)> {
     }
     if bans.community_banned == Some(true) {
         out.push((
-            Reason::CommunityBan { days_since_last_ban: bans.days_since_last_ban },
+            Reason::CommunityBan {
+                days_since_last_ban: bans.days_since_last_ban,
+            },
             config.ban_level,
         ));
     }
@@ -124,13 +126,18 @@ fn new_account_signal(
     config: &RulesConfig,
 ) -> Option<(Reason, Level)> {
     let months = profile.steam_account_months?;
-    let Lookup::Found(owned) = games else { return None };
+    let Lookup::Found(owned) = games else {
+        return None;
+    };
     let minutes = owned.cs2_playtime_minutes?;
     let is_new = months <= config.new_account_max_months;
     let is_low = u64::from(minutes) <= u64::from(config.low_cs2_max_hours) * 60;
-    (is_new && is_low).then(|| {
+    (is_new && is_low).then_some({
         (
-            Reason::NewAccountLowCs2 { account_months: months, cs2_minutes: minutes },
+            Reason::NewAccountLowCs2 {
+                account_months: months,
+                cs2_minutes: minutes,
+            },
             config.new_account_level,
         )
     })
@@ -139,9 +146,12 @@ fn new_account_signal(
 /// Padrão 3: KDR acima do limiar. Ausente (oculto) não é avaliado.
 fn stats_signal(profile: &GcProfile, config: &RulesConfig) -> Option<(Reason, Level)> {
     let kdr = profile.kdr?;
-    (kdr >= config.kdr_outlier_min).then(|| {
+    (kdr >= config.kdr_outlier_min).then_some({
         (
-            Reason::StatsOutlier { kdr, threshold: config.kdr_outlier_min },
+            Reason::StatsOutlier {
+                kdr,
+                threshold: config.kdr_outlier_min,
+            },
             config.stats_level,
         )
     })
@@ -206,11 +216,17 @@ mod tests {
             days_since_last_ban: Some(5),
             ..Default::default()
         };
-        let v = evaluate(&profile(None, None), &steam(bans, Lookup::InsufficientData), &cfg());
+        let v = evaluate(
+            &profile(None, None),
+            &steam(bans, Lookup::InsufficientData),
+            &cfg(),
+        );
         assert_eq!(v.level, Level::Alert);
         assert_eq!(
             v.reasons,
-            vec![Reason::CommunityBan { days_since_last_ban: Some(5) }]
+            vec![Reason::CommunityBan {
+                days_since_last_ban: Some(5)
+            }]
         );
     }
 
@@ -221,7 +237,11 @@ mod tests {
             community_banned: Some(false),
             ..Default::default()
         };
-        let v = evaluate(&profile(None, None), &steam(bans, Lookup::InsufficientData), &cfg());
+        let v = evaluate(
+            &profile(None, None),
+            &steam(bans, Lookup::InsufficientData),
+            &cfg(),
+        );
         assert_eq!(v.level, Level::None);
         assert!(v.reasons.is_empty());
     }
@@ -236,7 +256,10 @@ mod tests {
         assert_eq!(v.level, Level::Warning);
         assert_eq!(
             v.reasons,
-            vec![Reason::NewAccountLowCs2 { account_months: 2, cs2_minutes: 900 }]
+            vec![Reason::NewAccountLowCs2 {
+                account_months: 2,
+                cs2_minutes: 900
+            }]
         );
     }
 
@@ -271,7 +294,10 @@ mod tests {
             &steam(clean_bans(), games(None)),
             &cfg(),
         );
-        assert!(!v.reasons.iter().any(|r| matches!(r, Reason::StatsOutlier { .. })));
+        assert!(!v
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::StatsOutlier { .. })));
         assert_eq!(v.level, Level::None);
     }
 
@@ -295,7 +321,10 @@ mod tests {
         assert_eq!(v.level, Level::Warning);
         assert_eq!(
             v.reasons,
-            vec![Reason::StatsOutlier { kdr: 3.0, threshold: 2.0 }]
+            vec![Reason::StatsOutlier {
+                kdr: 3.0,
+                threshold: 2.0
+            }]
         );
     }
 
@@ -327,8 +356,15 @@ mod tests {
     fn ban_level_is_configurable() {
         let mut config = cfg();
         config.ban_level = Level::Warning;
-        let bans = Bans { vac_banned: Some(true), ..Default::default() };
-        let v = evaluate(&profile(None, None), &steam(bans, Lookup::InsufficientData), &config);
+        let bans = Bans {
+            vac_banned: Some(true),
+            ..Default::default()
+        };
+        let v = evaluate(
+            &profile(None, None),
+            &steam(bans, Lookup::InsufficientData),
+            &config,
+        );
         assert_eq!(v.level, Level::Warning);
     }
 
@@ -369,7 +405,11 @@ mod tests {
     #[test]
     fn kdr_boundary_is_inclusive() {
         let min = cfg().kdr_outlier_min;
-        let at = evaluate(&profile(None, Some(min)), &steam(clean_bans(), Lookup::InsufficientData), &cfg());
+        let at = evaluate(
+            &profile(None, Some(min)),
+            &steam(clean_bans(), Lookup::InsufficientData),
+            &cfg(),
+        );
         let below = evaluate(
             &profile(None, Some(min - 0.01)),
             &steam(clean_bans(), Lookup::InsufficientData),

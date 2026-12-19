@@ -54,18 +54,28 @@ pub fn shows_banner(level: Level) -> bool {
 /// Texto de um motivo, com os dados que o geraram.
 pub fn reason_text(reason: &Reason) -> String {
     match reason {
-        Reason::VacBan { number_of_vac_bans, days_since_last_ban } => {
+        Reason::VacBan {
+            number_of_vac_bans,
+            days_since_last_ban,
+        } => {
             let mut text = "Banimento VAC".to_string();
             if let Some(n) = number_of_vac_bans {
                 text.push_str(&format!(" ({n} no total)"));
             }
             text + &days_text(*days_since_last_ban)
         }
-        Reason::CommunityBan { days_since_last_ban } => {
-            "Banimento de comunidade".to_string() + &days_text(*days_since_last_ban)
-        }
-        Reason::NewAccountLowCs2 { account_months, cs2_minutes } => {
-            let meses = if *account_months == 1 { "mês" } else { "meses" };
+        Reason::CommunityBan {
+            days_since_last_ban,
+        } => "Banimento de comunidade".to_string() + &days_text(*days_since_last_ban),
+        Reason::NewAccountLowCs2 {
+            account_months,
+            cs2_minutes,
+        } => {
+            let meses = if *account_months == 1 {
+                "mês"
+            } else {
+                "meses"
+            };
             format!(
                 "conta Steam de {account_months} {meses}, {} h de CS2",
                 cs2_minutes / 60
@@ -92,7 +102,12 @@ fn decimal(v: f64) -> String {
 /// `none`, `insufficient`, `error`). Estados sem dado viram texto neutro, nunca acusação.
 pub fn view_for_status(id: &str, status: &str) -> PlayerView {
     let (code, label, aria_label, banner) = match status {
-        "warning" => ("warning", label(Level::Warning), aria_label(Level::Warning), false),
+        "warning" => (
+            "warning",
+            label(Level::Warning),
+            aria_label(Level::Warning),
+            false,
+        ),
         "alert" => ("alert", label(Level::Alert), aria_label(Level::Alert), true),
         "insufficient" => (
             "neutral",
@@ -108,7 +123,14 @@ pub fn view_for_status(id: &str, status: &str) -> PlayerView {
         ),
         _ => ("none", "", "", false),
     };
-    PlayerView { id: id.to_string(), code, label, aria_label, banner, reasons: String::new() }
+    PlayerView {
+        id: id.to_string(),
+        code,
+        label,
+        aria_label,
+        banner,
+        reasons: String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -141,14 +163,23 @@ mod tests {
 
     #[test]
     fn banner_text_is_the_card_wording() {
-        assert_eq!(BANNER_TEXT, "Jogador suspeito — evite puxar partida contra ele");
+        assert_eq!(
+            BANNER_TEXT,
+            "Jogador suspeito — evite puxar partida contra ele"
+        );
     }
 
     #[test]
     fn reason_text_for_new_account() {
-        let r = Reason::NewAccountLowCs2 { account_months: 2, cs2_minutes: 15 * 60 };
+        let r = Reason::NewAccountLowCs2 {
+            account_months: 2,
+            cs2_minutes: 15 * 60,
+        };
         assert_eq!(reason_text(&r), "conta Steam de 2 meses, 15 h de CS2");
-        let one = Reason::NewAccountLowCs2 { account_months: 1, cs2_minutes: 59 };
+        let one = Reason::NewAccountLowCs2 {
+            account_months: 1,
+            cs2_minutes: 59,
+        };
         assert_eq!(reason_text(&one), "conta Steam de 1 mês, 0 h de CS2");
     }
 
@@ -158,16 +189,30 @@ mod tests {
             number_of_vac_bans: Some(2),
             days_since_last_ban: Some(30),
         };
-        assert_eq!(reason_text(&vac), "Banimento VAC (2 no total), último há 30 dias");
-        let vac_unknown = Reason::VacBan { number_of_vac_bans: None, days_since_last_ban: None };
+        assert_eq!(
+            reason_text(&vac),
+            "Banimento VAC (2 no total), último há 30 dias"
+        );
+        let vac_unknown = Reason::VacBan {
+            number_of_vac_bans: None,
+            days_since_last_ban: None,
+        };
         assert_eq!(reason_text(&vac_unknown), "Banimento VAC");
-        let cban = Reason::CommunityBan { days_since_last_ban: Some(5) };
-        assert_eq!(reason_text(&cban), "Banimento de comunidade, último há 5 dias");
+        let cban = Reason::CommunityBan {
+            days_since_last_ban: Some(5),
+        };
+        assert_eq!(
+            reason_text(&cban),
+            "Banimento de comunidade, último há 5 dias"
+        );
     }
 
     #[test]
     fn reason_text_for_kdr_uses_comma_decimal() {
-        let r = Reason::StatsOutlier { kdr: 3.0, threshold: 2.0 };
+        let r = Reason::StatsOutlier {
+            kdr: 3.0,
+            threshold: 2.0,
+        };
         assert_eq!(reason_text(&r), "KDR 3,00 (acima de 2,00)");
     }
 

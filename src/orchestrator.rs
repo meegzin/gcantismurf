@@ -150,7 +150,15 @@ pub struct Orchestrator<H: HttpGet, C: Clock + Clone> {
 impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
     pub fn new(http: H, key: impl Into<String>, config: Config, clock: C) -> Self {
         let cache = Cache::new(config.cache_ttl_secs, clock.clone());
-        Self { http, key: key.into(), config, clock, cache, paused_until: None, last_pause: None }
+        Self {
+            http,
+            key: key.into(),
+            config,
+            clock,
+            cache,
+            paused_until: None,
+            last_pause: None,
+        }
     }
 
     /// Checks every ID and returns one result per ID, in input order.
@@ -158,7 +166,10 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
     pub fn run_pass(&mut self, ids: &[String]) -> Pass {
         let start = self.clock.now_secs();
         self.last_pause = None;
-        let mut stats = PassStats { players: ids.len(), ..Default::default() };
+        let mut stats = PassStats {
+            players: ids.len(),
+            ..Default::default()
+        };
         let mut results = Vec::with_capacity(ids.len());
         for wave in ids.chunks(self.config.concurrency.max(1)) {
             stats.waves += 1;
@@ -166,7 +177,10 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             for id in wave {
                 let outcome = self.check_player(id, &mut stats);
                 count_error(&outcome, &mut stats);
-                results.push(PlayerResult { id: id.clone(), outcome });
+                results.push(PlayerResult {
+                    id: id.clone(),
+                    outcome,
+                });
             }
         }
         stats.paused_for_secs = self.last_pause;
@@ -192,7 +206,8 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
     }
 
     fn is_paused(&self) -> bool {
-        self.paused_until.is_some_and(|until| self.clock.now_secs() < until)
+        self.paused_until
+            .is_some_and(|until| self.clock.now_secs() < until)
     }
 
     /// Pauses the whole client. Without a usable `Retry-After`, the default applies.
@@ -238,7 +253,9 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
         match resp.status {
             200..=299 => parse_profile(&resp.body).map_err(|_| ErrorKind::ProfileUnrecognized),
             429 => {
-                let secs = resp.header("retry-after").and_then(|v| v.trim().parse().ok());
+                let secs = resp
+                    .header("retry-after")
+                    .and_then(|v| v.trim().parse().ok());
                 self.pause(secs);
                 Err(ErrorKind::RateLimited)
             }
@@ -301,7 +318,10 @@ fn err_text(what: &str) -> String {
 
 /// Escapes `\`, tab, newline and carriage return so a field fits on one line.
 pub fn escape_field(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r")
+    s.replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 pub fn unescape_field(s: &str) -> String {
@@ -328,7 +348,11 @@ pub fn unescape_field(s: &str) -> String {
 }
 
 pub fn parse_ids(text: &str) -> Vec<String> {
-    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 pub fn format_responses(responses: &[FetchedResponse]) -> String {
@@ -356,7 +380,9 @@ pub fn parse_responses(text: &str) -> Result<Vec<FetchedResponse>, String> {
             else {
                 return Err("malformed response line".to_string());
             };
-            let status = status.parse::<u16>().map_err(|_| "bad status".to_string())?;
+            let status = status
+                .parse::<u16>()
+                .map_err(|_| "bad status".to_string())?;
             Ok(FetchedResponse {
                 url: url.to_string(),
                 status,
@@ -417,13 +443,25 @@ fn parse_opt(s: &str) -> Option<Option<u32>> {
 
 fn encode_reason(r: &Reason) -> String {
     match r {
-        Reason::VacBan { number_of_vac_bans, days_since_last_ban } => {
-            format!("vac,{},{}", opt_text(*number_of_vac_bans), opt_text(*days_since_last_ban))
+        Reason::VacBan {
+            number_of_vac_bans,
+            days_since_last_ban,
+        } => {
+            format!(
+                "vac,{},{}",
+                opt_text(*number_of_vac_bans),
+                opt_text(*days_since_last_ban)
+            )
         }
-        Reason::CommunityBan { days_since_last_ban } => {
+        Reason::CommunityBan {
+            days_since_last_ban,
+        } => {
             format!("cban,{}", opt_text(*days_since_last_ban))
         }
-        Reason::NewAccountLowCs2 { account_months, cs2_minutes } => {
+        Reason::NewAccountLowCs2 {
+            account_months,
+            cs2_minutes,
+        } => {
             format!("new,{account_months},{cs2_minutes}")
         }
         Reason::StatsOutlier { kdr, threshold } => format!("kdr,{kdr},{threshold}"),
@@ -437,7 +475,9 @@ fn decode_reason(s: &str) -> Option<Reason> {
             number_of_vac_bans: parse_opt(n)?,
             days_since_last_ban: parse_opt(d)?,
         }),
-        ["cban", d] => Some(Reason::CommunityBan { days_since_last_ban: parse_opt(d)? }),
+        ["cban", d] => Some(Reason::CommunityBan {
+            days_since_last_ban: parse_opt(d)?,
+        }),
         ["new", m, c] => Some(Reason::NewAccountLowCs2 {
             account_months: m.parse().ok()?,
             cs2_minutes: c.parse().ok()?,
@@ -473,7 +513,10 @@ pub fn decode_outcome(s: &str) -> Option<Outcome> {
                 .filter(|r| !r.is_empty())
                 .map(decode_reason)
                 .collect::<Option<Vec<_>>>()?;
-            Some(Outcome::Verdict(Verdict { level: level_from_code(level)?, reasons }))
+            Some(Outcome::Verdict(Verdict {
+                level: level_from_code(level)?,
+                reasons,
+            }))
         }
         _ => None,
     }
@@ -527,7 +570,10 @@ pub fn plan(ids_text: &str, cache_text: &str, now_secs: u32) -> String {
         return err_text("bad cache text");
     };
     let ids = parse_ids(ids_text);
-    plan_urls(&ids, &cache).iter().map(|u| format!("{u}\n")).collect()
+    plan_urls(&ids, &cache)
+        .iter()
+        .map(|u| format!("{u}\n"))
+        .collect()
 }
 
 /// Replays JS-collected responses. Request URLs are normalised to the placeholder
@@ -601,10 +647,17 @@ pub fn evaluate(
         if let Some(v) = r.retry_after {
             headers.push(("Retry-After".to_string(), v));
         }
-        let http = HttpResponse { status: r.status, headers, body: r.body };
+        let http = HttpResponse {
+            status: r.status,
+            headers,
+            body: r.body,
+        };
         responses.entry(normalise_url(&r.url, key)).or_insert(http);
     }
-    let replay = Replay { key: key.to_string(), responses };
+    let replay = Replay {
+        key: key.to_string(),
+        responses,
+    };
     let mut orchestrator = Orchestrator::new(replay, key, Config::default(), FixedClock(now));
     orchestrator.cache = cache;
     let pass = orchestrator.run_pass(&parse_ids(ids_text));
@@ -653,7 +706,11 @@ mod tests {
     }
 
     fn resp(status: u16, body: &str) -> HttpResponse {
-        HttpResponse { status, headers: vec![], body: body.to_string() }
+        HttpResponse {
+            status,
+            headers: vec![],
+            body: body.to_string(),
+        }
     }
 
     fn gc_html(months: u32) -> String {
@@ -673,7 +730,10 @@ mod tests {
             return Ok(resp(200, &gc_html(40)));
         }
         if url.contains("GetPlayerBans") {
-            return Ok(resp(200, r#"{"players":[{"VACBanned":false,"CommunityBanned":false}]}"#));
+            return Ok(resp(
+                200,
+                r#"{"players":[{"VACBanned":false,"CommunityBanned":false}]}"#,
+            ));
         }
         if url.contains("GetOwnedGames") {
             return Ok(resp(
@@ -702,7 +762,10 @@ mod tests {
 
     #[test]
     fn cached_player_makes_no_request_on_second_pass() {
-        let net = Net { route: healthy, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route: healthy,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let mut o = orch(&net, clock);
         let players = ids(2);
@@ -710,17 +773,28 @@ mod tests {
         let after_first = net.calls.borrow().len();
         assert!(after_first > 0);
         let second = o.run_pass(&players);
-        assert_eq!(net.calls.borrow().len(), after_first, "second pass must not request");
+        assert_eq!(
+            net.calls.borrow().len(),
+            after_first,
+            "second pass must not request"
+        );
         assert_eq!(second.stats.hits, 2);
         assert_eq!(second.stats.misses, 0);
     }
 
     #[test]
     fn concurrency_limit_is_respected_per_wave() {
-        let net = Net { route: healthy, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route: healthy,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let pass = orch(&net, clock).run_pass(&ids(10));
-        assert!(pass.stats.max_wave_size <= 4, "max_wave_size = {}", pass.stats.max_wave_size);
+        assert!(
+            pass.stats.max_wave_size <= 4,
+            "max_wave_size = {}",
+            pass.stats.max_wave_size
+        );
         assert_eq!(pass.stats.waves, 3);
     }
 
@@ -733,11 +807,17 @@ mod tests {
                 healthy(url)
             }
         };
-        let net = Net { route, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let pass = orch(&net, clock).run_pass(&ids(3));
         assert_eq!(pass.results.len(), 3);
-        assert_eq!(pass.results[1].outcome, Outcome::Error(ErrorKind::Unavailable));
+        assert_eq!(
+            pass.results[1].outcome,
+            Outcome::Error(ErrorKind::Unavailable)
+        );
         assert!(matches!(pass.results[0].outcome, Outcome::Verdict(_)));
         assert!(matches!(pass.results[2].outcome, Outcome::Verdict(_)));
         assert_eq!(pass.stats.errors_unavailable, 1);
@@ -756,13 +836,25 @@ mod tests {
                 healthy(url)
             }
         };
-        let net = Net { route, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let pass = orch(&net, clock).run_pass(&ids(3));
         assert_eq!(pass.stats.paused_for_secs, Some(30));
-        assert_eq!(pass.results[0].outcome, Outcome::Error(ErrorKind::RateLimited));
-        assert_eq!(pass.results[1].outcome, Outcome::Error(ErrorKind::Unavailable));
-        assert_eq!(pass.results[2].outcome, Outcome::Error(ErrorKind::Unavailable));
+        assert_eq!(
+            pass.results[0].outcome,
+            Outcome::Error(ErrorKind::RateLimited)
+        );
+        assert_eq!(
+            pass.results[1].outcome,
+            Outcome::Error(ErrorKind::Unavailable)
+        );
+        assert_eq!(
+            pass.results[2].outcome,
+            Outcome::Error(ErrorKind::Unavailable)
+        );
         // Only the GC page and bans of player 1 were requested; nothing during the pause.
         assert_eq!(net.calls.borrow().len(), 2);
     }
@@ -780,13 +872,19 @@ mod tests {
                 healthy(url)
             }
         };
-        let net = Net { route, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, t) = clock_at(1_000);
         let mut o = orch(&net, clock);
         o.run_pass(&ids(1));
         t.set(1_000 + 29);
         let during = o.run_pass(&[String::from("1000002")]);
-        assert_eq!(during.results[0].outcome, Outcome::Error(ErrorKind::Unavailable));
+        assert_eq!(
+            during.results[0].outcome,
+            Outcome::Error(ErrorKind::Unavailable)
+        );
         t.set(1_000 + 30);
         let after = o.run_pass(&[String::from("1000002")]);
         assert!(matches!(after.results[0].outcome, Outcome::Verdict(_)));
@@ -794,7 +892,10 @@ mod tests {
 
     #[test]
     fn sixty_players_none_lost() {
-        let net = Net { route: healthy, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route: healthy,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let players = ids(60);
         let pass = orch(&net, clock).run_pass(&players);
@@ -815,7 +916,10 @@ mod tests {
                 healthy(url)
             }
         };
-        let net = Net { route, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let pass = orch(&net, clock).run_pass(&ids(1));
         assert_eq!(pass.results[0].outcome, Outcome::Insufficient);
@@ -828,12 +932,18 @@ mod tests {
             if url.contains("GetOwnedGames") {
                 Ok(resp(200, r#"{"response":{}}"#))
             } else if url.contains("GetPlayerBans") {
-                Ok(resp(200, r#"{"players":[{"VACBanned":true,"NumberOfVACBans":1}]}"#))
+                Ok(resp(
+                    200,
+                    r#"{"players":[{"VACBanned":true,"NumberOfVACBans":1}]}"#,
+                ))
             } else {
                 healthy(url)
             }
         };
-        let net = Net { route, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let pass = orch(&net, clock).run_pass(&ids(1));
         assert_eq!(pass.results[0].level(), Some(Level::Alert));
@@ -848,10 +958,16 @@ mod tests {
                 healthy(url)
             }
         };
-        let net = Net { route, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let pass = orch(&net, clock).run_pass(&ids(1));
-        assert_eq!(pass.results[0].outcome, Outcome::Error(ErrorKind::InvalidKey));
+        assert_eq!(
+            pass.results[0].outcome,
+            Outcome::Error(ErrorKind::InvalidKey)
+        );
         assert_eq!(pass.stats.errors_invalid_key, 1);
         assert!(!format!("{pass:?}").contains(KEY));
     }
@@ -865,10 +981,16 @@ mod tests {
                 healthy(url)
             }
         };
-        let net = Net { route, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let pass = orch(&net, clock).run_pass(&ids(1));
-        assert_eq!(pass.results[0].outcome, Outcome::Error(ErrorKind::ProfileUnrecognized));
+        assert_eq!(
+            pass.results[0].outcome,
+            Outcome::Error(ErrorKind::ProfileUnrecognized)
+        );
         assert_eq!(pass.stats.errors_profile, 1);
     }
 
@@ -881,13 +1003,19 @@ mod tests {
                 healthy(url)
             }
         };
-        let net = Net { route, calls: RefCell::new(vec![]) };
+        let net = Net {
+            route,
+            calls: RefCell::new(vec![]),
+        };
         let (clock, _t) = clock_at(1_000);
         let mut o = orch(&net, clock);
         o.run_pass(&ids(1));
         let before = net.calls.borrow().len();
         o.run_pass(&ids(1));
-        assert!(net.calls.borrow().len() > before, "failed player must be retried");
+        assert!(
+            net.calls.borrow().len() > before,
+            "failed player must be retried"
+        );
     }
 }
 
@@ -897,7 +1025,8 @@ mod bridge_tests {
 
     const SECRET: &str = "SECRETKEY-XYZ";
     const BANS_OK: &str = r#"{"players":[{"VACBanned":false,"CommunityBanned":false}]}"#;
-    const GAMES_OK: &str = r#"{"response":{"game_count":5,"games":[{"appid":730,"playtime_forever":6000}]}}"#;
+    const GAMES_OK: &str =
+        r#"{"response":{"game_count":5,"games":[{"appid":730,"playtime_forever":6000}]}}"#;
 
     fn gc_html() -> String {
         r#"<html><body><div>
@@ -934,7 +1063,10 @@ mod bridge_tests {
     }
 
     fn plan_lines(ids: &str, cache: &str) -> Vec<String> {
-        plan(ids, cache, 1_000).lines().map(str::to_string).collect()
+        plan(ids, cache, 1_000)
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     /// Runs plan, "fetches" each planned URL with `f`, then evaluates the responses.
@@ -953,12 +1085,16 @@ mod bridge_tests {
 
     /// Verdict lines of an `evaluate` output (everything before `---CACHE---`).
     fn verdict_section(out: &str) -> &str {
-        out.split_once("---CACHE---\n").map(|(v, _)| v).expect("output has a ---CACHE--- section")
+        out.split_once("---CACHE---\n")
+            .map(|(v, _)| v)
+            .expect("output has a ---CACHE--- section")
     }
 
     /// Updated cache text of an `evaluate` output (everything after `---CACHE---`).
     fn cache_section(out: &str) -> &str {
-        out.split_once("---CACHE---\n").map(|(_, c)| c).expect("output has a ---CACHE--- section")
+        out.split_once("---CACHE---\n")
+            .map(|(_, c)| c)
+            .expect("output has a ---CACHE--- section")
     }
 
     #[test]
@@ -1004,7 +1140,10 @@ mod bridge_tests {
 
     #[test]
     fn ids_round_trip_skipping_blank_lines() {
-        assert_eq!(parse_ids("  1000001\n\n1000002 \r\n"), vec!["1000001", "1000002"]);
+        assert_eq!(
+            parse_ids("  1000001\n\n1000002 \r\n"),
+            vec!["1000001", "1000002"]
+        );
         let ids = vec!["1".to_string(), "22".to_string()];
         assert_eq!(parse_ids(&ids.join("\n")), ids);
     }
@@ -1017,14 +1156,28 @@ mod bridge_tests {
             Outcome::Error(ErrorKind::RateLimited),
             Outcome::Error(ErrorKind::InvalidKey),
             Outcome::Error(ErrorKind::ProfileUnrecognized),
-            Outcome::Verdict(Verdict { level: Level::None, reasons: vec![] }),
+            Outcome::Verdict(Verdict {
+                level: Level::None,
+                reasons: vec![],
+            }),
             Outcome::Verdict(Verdict {
                 level: Level::Alert,
                 reasons: vec![
-                    Reason::VacBan { number_of_vac_bans: Some(2), days_since_last_ban: None },
-                    Reason::CommunityBan { days_since_last_ban: Some(5) },
-                    Reason::NewAccountLowCs2 { account_months: 3, cs2_minutes: 600 },
-                    Reason::StatsOutlier { kdr: 2.5, threshold: 2.0 },
+                    Reason::VacBan {
+                        number_of_vac_bans: Some(2),
+                        days_since_last_ban: None,
+                    },
+                    Reason::CommunityBan {
+                        days_since_last_ban: Some(5),
+                    },
+                    Reason::NewAccountLowCs2 {
+                        account_months: 3,
+                        cs2_minutes: 600,
+                    },
+                    Reason::StatsOutlier {
+                        kdr: 2.5,
+                        threshold: 2.0,
+                    },
                 ],
             }),
         ];
@@ -1037,7 +1190,11 @@ mod bridge_tests {
     fn cached_player_is_not_planned() {
         let cache = cache_with("1000001", Outcome::Insufficient);
         let lines = plan_lines("1000001\n1000002", &cache);
-        assert_eq!(lines.len(), 3, "only player 1000002 needs three requests: {lines:?}");
+        assert_eq!(
+            lines.len(),
+            3,
+            "only player 1000002 needs three requests: {lines:?}"
+        );
         assert!(lines.iter().all(|l| !l.ends_with("/1000001")));
     }
 
@@ -1054,7 +1211,11 @@ mod bridge_tests {
     #[test]
     fn plan_skips_invalid_and_duplicate_ids() {
         let lines = plan_lines("1000001\n1000001\nabc\n\n1000002", "");
-        assert_eq!(lines.len(), 6, "two valid players, three requests each: {lines:?}");
+        assert_eq!(
+            lines.len(),
+            6,
+            "two valid players, three requests each: {lines:?}"
+        );
         assert!(!lines.iter().any(|l| l.contains("abc")));
     }
 
@@ -1075,14 +1236,29 @@ mod bridge_tests {
                 healthy(url)
             }
         };
-        assert_eq!(verdict_section(&run_bridge("1000001", "", f)), "1000001\tinsufficient\t\n");
+        assert_eq!(
+            verdict_section(&run_bridge("1000001", "", f)),
+            "1000001\tinsufficient\t\n"
+        );
     }
 
     #[test]
     fn bridge_verdict_line_carries_reason_text() {
-        let reason = Reason::NewAccountLowCs2 { account_months: 2, cs2_minutes: 15 * 60 };
-        let verdict = Outcome::Verdict(Verdict { level: Level::Warning, reasons: vec![reason] });
-        let out = evaluate("1000001", &cache_with("1000001", verdict), "", 1_000, SECRET);
+        let reason = Reason::NewAccountLowCs2 {
+            account_months: 2,
+            cs2_minutes: 15 * 60,
+        };
+        let verdict = Outcome::Verdict(Verdict {
+            level: Level::Warning,
+            reasons: vec![reason],
+        });
+        let out = evaluate(
+            "1000001",
+            &cache_with("1000001", verdict),
+            "",
+            1_000,
+            SECRET,
+        );
         assert_eq!(
             verdict_section(&out),
             "1000001\twarning\tconta Steam de 2 meses, 15 h de CS2\n"
@@ -1092,11 +1268,26 @@ mod bridge_tests {
     #[test]
     fn bridge_joins_several_reasons_with_middle_dot() {
         let reasons = vec![
-            Reason::VacBan { number_of_vac_bans: Some(1), days_since_last_ban: Some(30) },
-            Reason::StatsOutlier { kdr: 3.0, threshold: 2.0 },
+            Reason::VacBan {
+                number_of_vac_bans: Some(1),
+                days_since_last_ban: Some(30),
+            },
+            Reason::StatsOutlier {
+                kdr: 3.0,
+                threshold: 2.0,
+            },
         ];
-        let verdict = Outcome::Verdict(Verdict { level: Level::Alert, reasons });
-        let out = evaluate("1000001", &cache_with("1000001", verdict), "", 1_000, SECRET);
+        let verdict = Outcome::Verdict(Verdict {
+            level: Level::Alert,
+            reasons,
+        });
+        let out = evaluate(
+            "1000001",
+            &cache_with("1000001", verdict),
+            "",
+            1_000,
+            SECRET,
+        );
         assert_eq!(
             verdict_section(&out),
             "1000001\talert\tBanimento VAC (1 no total), último há 30 dias · KDR 3,00 (acima de 2,00)\n"
@@ -1105,7 +1296,10 @@ mod bridge_tests {
 
     #[test]
     fn bridge_uses_cache_without_any_response() {
-        let verdict = Outcome::Verdict(Verdict { level: Level::Alert, reasons: vec![] });
+        let verdict = Outcome::Verdict(Verdict {
+            level: Level::Alert,
+            reasons: vec![],
+        });
         let cache = cache_with("1000001", verdict);
         let out = evaluate("1000001", &cache, "", 1_000, SECRET);
         assert_eq!(verdict_section(&out), "1000001\talert\t\n");
@@ -1142,7 +1336,10 @@ mod bridge_tests {
             }
         };
         let out = run_bridge("1000001\n1000002", "", f);
-        assert_eq!(verdict_section(&out), "1000001\terror\t\n1000002\terror\t\n");
+        assert_eq!(
+            verdict_section(&out),
+            "1000001\terror\t\n1000002\terror\t\n"
+        );
     }
 
     #[test]

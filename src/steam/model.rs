@@ -38,4 +38,3 @@ pub enum SteamError {
     Transport(String),
     Parse(&'static str),
 }
-

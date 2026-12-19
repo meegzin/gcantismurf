@@ -110,8 +110,10 @@ mod tests {
     fn third_column_becomes_reasons_text() {
         let views = view_lines("111\twarning\tconta Steam de 2 meses, 15 h de CS2\n");
         assert_eq!(views[0].reasons, "conta Steam de 2 meses, 15 h de CS2");
-        assert!(overlay_view_json("111\twarning\tconta Steam de 2 meses, 15 h de CS2\n")
-            .contains(r#""reasons":"conta Steam de 2 meses, 15 h de CS2""#));
+        assert!(
+            overlay_view_json("111\twarning\tconta Steam de 2 meses, 15 h de CS2\n")
+                .contains(r#""reasons":"conta Steam de 2 meses, 15 h de CS2""#)
+        );
     }
 
     #[test]
@@ -128,6 +130,9 @@ mod tests {
 
     #[test]
     fn overlay_view_json_is_the_exported_entry() {
-        assert_eq!(overlay_view_json("1\twarning\n"), view_json(&view_lines("1\twarning\n")));
+        assert_eq!(
+            overlay_view_json("1\twarning\n"),
+            view_json(&view_lines("1\twarning\n"))
+        );
     }
 }

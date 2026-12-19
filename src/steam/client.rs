@@ -44,19 +44,30 @@ pub struct SteamClient<H: HttpGet> {
 
 impl<H: HttpGet> SteamClient<H> {
     pub fn new(http: H, key: impl Into<String>) -> Self {
-        SteamClient { http, key: key.into() }
+        SteamClient {
+            http,
+            key: key.into(),
+        }
     }
 
     /// GetPlayerSummaries: only `timecreated` is read (account creation).
     pub fn player_summary(&self, steam_id: &str) -> Result<PlayerSummary, SteamError> {
-        let v = self.call("ISteamUser/GetPlayerSummaries/v2", &id_query("steamids", steam_id)?)?;
+        let v = self.call(
+            "ISteamUser/GetPlayerSummaries/v2",
+            &id_query("steamids", steam_id)?,
+        )?;
         let p = first_player(v.get("response").and_then(|r| r.get("players")))?;
-        Ok(PlayerSummary { created_at: num(p, "timecreated").map(|n| n as u64) })
+        Ok(PlayerSummary {
+            created_at: num(p, "timecreated").map(|n| n as u64),
+        })
     }
 
     /// GetPlayerBans: VAC and community bans.
     pub fn bans(&self, steam_id: &str) -> Result<Bans, SteamError> {
-        let v = self.call("ISteamUser/GetPlayerBans/v1", &id_query("steamids", steam_id)?)?;
+        let v = self.call(
+            "ISteamUser/GetPlayerBans/v1",
+            &id_query("steamids", steam_id)?,
+        )?;
         let p = first_player(v.get("players"))?;
         Ok(Bans {
             vac_banned: p.get("VACBanned").and_then(Value::as_bool),
@@ -70,9 +81,14 @@ impl<H: HttpGet> SteamClient<H> {
     /// GetOwnedGames. An empty list is how Steam reports a private profile,
     /// so it maps to `InsufficientData` rather than to an error or a zero.
     pub fn owned_games(&self, steam_id: &str) -> Result<Lookup<OwnedGames>, SteamError> {
-        let query = format!("{}&include_played_free_games=1", id_query("steamid", steam_id)?);
+        let query = format!(
+            "{}&include_played_free_games=1",
+            id_query("steamid", steam_id)?
+        );
         let v = self.call("IPlayerService/GetOwnedGames/v1", &query)?;
-        let resp = v.get("response").ok_or(SteamError::Parse("missing response"))?;
+        let resp = v
+            .get("response")
+            .ok_or(SteamError::Parse("missing response"))?;
         let games = match resp.get("games").and_then(Value::as_arr) {
             Some(g) if !g.is_empty() => g,
             _ => return Ok(Lookup::InsufficientData),
@@ -80,7 +96,9 @@ impl<H: HttpGet> SteamClient<H> {
         let cs2 = games.iter().find(|g| num(g, "appid") == Some(730.0));
         Ok(Lookup::Found(OwnedGames {
             game_count: num(resp, "game_count").map(|n| n as u32),
-            cs2_playtime_minutes: cs2.and_then(|g| num(g, "playtime_forever")).map(|n| n as u32),
+            cs2_playtime_minutes: cs2
+                .and_then(|g| num(g, "playtime_forever"))
+                .map(|n| n as u32),
         }))
     }
 
@@ -91,13 +109,19 @@ impl<H: HttpGet> SteamClient<H> {
         match resp.status {
             200..=299 => json::parse(&resp.body).map_err(SteamError::Parse),
             403 => Err(SteamError::InvalidApiKey),
-            429 => Err(SteamError::RateLimited { retry_after_secs: retry_after(&resp) }),
+            429 => Err(SteamError::RateLimited {
+                retry_after_secs: retry_after(&resp),
+            }),
             other => Err(SteamError::Http(other)),
         }
     }
 
     fn redact(&self, msg: String) -> SteamError {
-        let clean = if self.key.is_empty() { msg } else { msg.replace(&self.key, "[REDACTED]") };
+        let clean = if self.key.is_empty() {
+            msg
+        } else {
+            msg.replace(&self.key, "[REDACTED]")
+        };
         SteamError::Transport(clean)
     }
 }
@@ -106,7 +130,10 @@ impl<H: HttpGet> SteamClient<H> {
 /// `retry_after` field in the body is a fallback. HTTP-date values are not
 /// parsed and yield `None`.
 fn retry_after(resp: &HttpResponse) -> Option<u64> {
-    if let Some(secs) = resp.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()) {
+    if let Some(secs) = resp
+        .header("retry-after")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
         return Some(secs);
     }
     json::parse(&resp.body)
@@ -151,7 +178,12 @@ mod tests {
 
     impl Fake {
         fn new(status: u16, body: &str) -> Self {
-            Fake { status, headers: vec![], body: body.to_string(), seen: RefCell::new(vec![]) }
+            Fake {
+                status,
+                headers: vec![],
+                body: body.to_string(),
+                seen: RefCell::new(vec![]),
+            }
         }
 
         fn with_header(mut self, name: &str, value: &str) -> Self {
@@ -234,35 +266,60 @@ mod tests {
     fn http_429_reads_retry_after_header() {
         let fake = Fake::new(429, "").with_header("Retry-After", "30");
         let err = SteamClient::new(&fake, KEY).bans(ID).unwrap_err();
-        assert_eq!(err, SteamError::RateLimited { retry_after_secs: Some(30) });
+        assert_eq!(
+            err,
+            SteamError::RateLimited {
+                retry_after_secs: Some(30)
+            }
+        );
     }
 
     #[test]
     fn http_429_header_name_is_case_insensitive() {
         let fake = Fake::new(429, "").with_header("retry-after", "7");
         let err = SteamClient::new(&fake, KEY).bans(ID).unwrap_err();
-        assert_eq!(err, SteamError::RateLimited { retry_after_secs: Some(7) });
+        assert_eq!(
+            err,
+            SteamError::RateLimited {
+                retry_after_secs: Some(7)
+            }
+        );
     }
 
     #[test]
     fn http_429_header_wins_over_body_fallback() {
         let fake = Fake::new(429, r#"{"retry_after":99}"#).with_header("Retry-After", "30");
         let err = SteamClient::new(&fake, KEY).bans(ID).unwrap_err();
-        assert_eq!(err, SteamError::RateLimited { retry_after_secs: Some(30) });
+        assert_eq!(
+            err,
+            SteamError::RateLimited {
+                retry_after_secs: Some(30)
+            }
+        );
     }
 
     #[test]
     fn http_429_falls_back_to_body_without_header() {
         let fake = Fake::new(429, r#"{"retry_after":30}"#);
         let err = SteamClient::new(&fake, KEY).bans(ID).unwrap_err();
-        assert_eq!(err, SteamError::RateLimited { retry_after_secs: Some(30) });
+        assert_eq!(
+            err,
+            SteamError::RateLimited {
+                retry_after_secs: Some(30)
+            }
+        );
     }
 
     #[test]
     fn http_429_http_date_header_yields_none() {
         let fake = Fake::new(429, "").with_header("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT");
         let err = SteamClient::new(&fake, KEY).bans(ID).unwrap_err();
-        assert_eq!(err, SteamError::RateLimited { retry_after_secs: None });
+        assert_eq!(
+            err,
+            SteamError::RateLimited {
+                retry_after_secs: None
+            }
+        );
     }
 
     #[test]

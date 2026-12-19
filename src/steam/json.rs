@@ -40,7 +40,11 @@ impl Value {
 const MAX_DEPTH: usize = 64;
 
 pub fn parse(input: &str) -> Result<Value, &'static str> {
-    let mut p = Parser { b: input.as_bytes(), i: 0, depth: 0 };
+    let mut p = Parser {
+        b: input.as_bytes(),
+        i: 0,
+        depth: 0,
+    };
     let v = p.value()?;
     p.ws();
     if p.i == p.b.len() {
@@ -87,7 +91,11 @@ impl Parser<'_> {
                     return Err("nesting too deep");
                 }
                 self.depth += 1;
-                let v = if c == b'{' { self.object()? } else { self.array()? };
+                let v = if c == b'{' {
+                    self.object()?
+                } else {
+                    self.array()?
+                };
                 self.depth -= 1;
                 Ok(v)
             }
@@ -198,8 +206,8 @@ mod tests {
 
     #[test]
     fn parses_steam_like_nested_object() {
-        let v = parse(r#"{"response":{"players":[{"VACBanned":true,"n":-1.5e2,"x":null}]}}"#)
-            .unwrap();
+        let v =
+            parse(r#"{"response":{"players":[{"VACBanned":true,"n":-1.5e2,"x":null}]}}"#).unwrap();
         let p = v
             .get("response")
             .and_then(|r| r.get("players"))

@@ -129,8 +129,14 @@ mod tests {
 
     #[test]
     fn zero_retry_after_means_unknown() {
-        assert_eq!(problem_from_code("rate_limited", 0), Some(Problem::RateLimited(None)));
-        assert_eq!(problem_from_code("rate_limited", 12), Some(Problem::RateLimited(Some(12))));
+        assert_eq!(
+            problem_from_code("rate_limited", 0),
+            Some(Problem::RateLimited(None))
+        );
+        assert_eq!(
+            problem_from_code("rate_limited", 12),
+            Some(Problem::RateLimited(Some(12)))
+        );
     }
 
     #[test]
@@ -149,6 +155,9 @@ mod tests {
 
     #[test]
     fn export_matches_the_mapping() {
-        assert_eq!(problem_notice_json("check_failed", 0), notice_json("check_failed", 0));
+        assert_eq!(
+            problem_notice_json("check_failed", 0),
+            notice_json("check_failed", 0)
+        );
     }
 }
