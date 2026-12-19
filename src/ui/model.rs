@@ -81,6 +81,18 @@ pub fn reason_text(reason: &Reason) -> String {
                 cs2_minutes / 60
             )
         }
+        Reason::FaceitBan { ban_reason, active } => {
+            let mut text = "Banido na FACEIT".to_string();
+            if let Some(reason) = ban_reason {
+                text.push_str(&format!(": {reason}"));
+            }
+            match active {
+                Some(true) => text.push_str(" (ban ativo)"),
+                Some(false) => text.push_str(" (ban expirado)"),
+                None => {}
+            }
+            text
+        }
         Reason::StatsOutlier { kdr, threshold } => {
             format!("KDR {} (acima de {})", decimal(*kdr), decimal(*threshold))
         }

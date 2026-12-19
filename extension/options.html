@@ -46,6 +46,43 @@
       </form>
 
       <p id="status" class="status" role="status" aria-live="polite" data-state="idle"></p>
+
+      <h2>Chave FACEIT</h2>
+      <p class="lead">
+        Opcional. Com ela, a extensão verifica se o jogador tem ban registrado na FACEIT. Sua
+        chave fica salva só neste navegador e é enviada apenas à API da FACEIT.
+      </p>
+
+      <form id="faceit-form" novalidate>
+        <div class="field">
+          <label for="faceit-key">Chave FACEIT</label>
+          <p id="faceit-hint" class="hint">
+            Chave da FACEIT Data API (gerada em developers.faceit.com). Não é checada na rede aqui.
+          </p>
+          <div class="input-row">
+            <input
+              id="faceit-key"
+              name="faceit-key"
+              type="password"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              aria-describedby="faceit-hint"
+              required
+            />
+            <button id="toggle-faceit" type="button" class="secondary" aria-pressed="false" aria-controls="faceit-key">
+              Mostrar chave
+            </button>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="save-faceit" type="submit" class="primary">Salvar chave FACEIT</button>
+          <button id="clear-faceit" type="button" class="secondary">Remover chave FACEIT</button>
+        </div>
+      </form>
+
+      <p id="faceit-status" class="status" role="status" aria-live="polite" data-state="idle"></p>
     </main>
     <script type="module" src="options.js"></script>
   </body>
