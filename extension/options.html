@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Configurações — GC Background Check</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="panel">
+      <h1>Chave da Steam Web API</h1>
+      <p class="lead">
+        Cole a sua chave pessoal. Ela fica salva só neste navegador e não é enviada a nenhum
+        outro lugar além da própria Steam.
+      </p>
+
+      <form id="key-form" novalidate>
+        <div class="field">
+          <label for="api-key">Chave da API</label>
+          <p id="key-hint" class="hint">
+            32 caracteres hexadecimais (0–9 e a–f). Você gera a chave em
+            steamcommunity.com/dev/apikey.
+          </p>
+          <div class="input-row">
+            <input
+              id="api-key"
+              name="api-key"
+              type="password"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              aria-describedby="key-hint"
+              required
+            />
+            <button id="toggle-visibility" type="button" class="secondary" aria-pressed="false" aria-controls="api-key">
+              Mostrar chave
+            </button>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="save" type="submit" class="primary">Salvar chave</button>
+          <button id="clear-cache" type="button" class="secondary">Limpar cache</button>
+        </div>
+      </form>
+
+      <p id="status" class="status" role="status" aria-live="polite" data-state="idle"></p>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
