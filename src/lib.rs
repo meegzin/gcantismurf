@@ -7,6 +7,7 @@ pub mod orchestrator;
 pub mod profile;
 pub mod rules;
 pub mod steam;
+pub mod ui;
 
 /// Answers the extension's `ping` message. Exported to JS when built for wasm32.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]

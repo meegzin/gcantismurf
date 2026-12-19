@@ -1,0 +1,105 @@
+/* [gc-check] Overlay for the lobby (TASK-008). Every selector is prefixed gcc- to avoid clashing with the GC page. */
+
+.gcc-wrap {
+  display: inline-block;
+  position: relative;
+  margin-left: 6px;
+  vertical-align: middle;
+  pointer-events: none; /* only the seal itself takes pointer events */
+}
+
+.gcc-seal {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  font: 600 12px/16px system-ui, sans-serif;
+  cursor: help;
+  animation: gcc-in 160ms ease-out;
+}
+
+.gcc-seal:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+}
+
+/* Colour is never the only signal: each seal also has a glyph and a text label. */
+.gcc-warning { background: #ffd60a; color: #1b1b1b; }  /* 12.2:1 */
+.gcc-alert { background: #b3001b; color: #ffffff; }    /* 7.2:1 */
+.gcc-neutral { background: #e5e7eb; color: #1f2937; }  /* 11.9:1 */
+
+.gcc-tip {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 2147483000;
+  width: max-content;
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #111827;
+  color: #ffffff; /* 17.7:1 */
+  font: 400 12px/16px system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.gcc-seal:hover + .gcc-tip,
+.gcc-seal:focus-visible + .gcc-tip {
+  display: block;
+}
+
+.gcc-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 10px 16px;
+  background: #7f0014; /* 11:1 with white text */
+  color: #ffffff;
+  font: 600 15px/20px system-ui, sans-serif;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  pointer-events: auto;
+  animation: gcc-drop 200ms ease-out;
+}
+
+.gcc-banner-close {
+  flex: none;
+  padding: 4px 10px;
+  border: 2px solid #ffffff;
+  border-radius: 4px;
+  background: transparent;
+  color: #ffffff;
+  font: 600 13px/16px system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.gcc-banner-close:focus-visible {
+  outline: 3px solid #ffd60a;
+  outline-offset: 2px;
+}
+
+@keyframes gcc-in {
+  from { opacity: 0; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes gcc-drop {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gcc-seal,
+  .gcc-banner {
+    animation: none;
+  }
+}

@@ -1,6 +1,7 @@
 // [gc-check] Content script for gamersclub.com.br/lobby. Reads the live DOM only.
 // Extraction is the Rust function lobby_player_ids_json (src/lobby/extract.rs),
 // loaded from the extension package. Visible player IDs go to the service worker.
+// The reply (ID + level) is turned into seals and the alert banner by overlay.js (TASK-008).
 // Requires pkg/ to be listed in web_accessible_resources (see the card's manifest keys).
 
 const DEBOUNCE_MS = 500;
@@ -9,6 +10,9 @@ const PLAYER_LINK_SELECTOR = 'a[href*="/jogador/"]';
 let wasmPromise = null;
 let debounceTimer = null;
 let lastSent = null;
+// View rows of the latest reply, kept so the seals can be redrawn if the GC page re-renders the rows.
+let lastViews = null;
+let requestSeq = 0;
 
 function loadWasm() {
   if (!wasmPromise) {
@@ -25,6 +29,37 @@ function loadWasm() {
   return wasmPromise;
 }
 
+// Player ID -> first link to that player on the page. Anchors the seal next to the name.
+function playerLinks() {
+  const links = new Map();
+  for (const a of document.querySelectorAll(PLAYER_LINK_SELECTOR)) {
+    const m = /\/jogador\/(\d+)/.exec(a.getAttribute("href") || "");
+    if (m && !links.has(m[1])) links.set(m[1], a);
+  }
+  return links;
+}
+
+function anchorFor(id) {
+  return playerLinks().get(id) ?? null;
+}
+
+// Turns the service worker reply into view rows and draws them. Ignores replies that are no longer the latest.
+async function applyReply(reply, seq) {
+  if (seq !== requestSeq) return;
+  if (!reply || !reply.ok) {
+    console.error("[gc-check] lobby sem resposta válida", reply && reply.error);
+    return;
+  }
+  if (!globalThis.GcOverlay) {
+    console.error("[gc-check] overlay.js não carregado");
+    return;
+  }
+  const wasm = await loadWasm();
+  const lines = reply.results.map((r) => `${r.id}\t${r.level}`).join("\n");
+  lastViews = JSON.parse(wasm.overlay_view_json(lines));
+  GcOverlay.render(lastViews, anchorFor);
+}
+
 async function extractAndSend() {
   const linkCount = document.querySelectorAll(PLAYER_LINK_SELECTOR).length;
   try {
@@ -36,11 +71,17 @@ async function extractAndSend() {
     }
     const key = ids.join(",");
     if (key === lastSent) {
-      return; // same list as last time: nothing to tell the service worker
+      // Same list: nothing to ask the service worker, but redraw seals the page has removed.
+      if (lastViews && globalThis.GcOverlay && !GcOverlay.isMounted(lastViews, anchorFor)) {
+        GcOverlay.render(lastViews, anchorFor);
+      }
+      return;
     }
     lastSent = key;
+    const seq = ++requestSeq;
     chrome.runtime
-      .sendMessage({ type: "lobby_players", players: ids.map((gc_id) => ({ gc_id })) })
+      .sendMessage({ type: "lobby_players", ids })
+      .then((reply) => applyReply(reply, seq))
       .catch((err) => console.error("[gc-check] falha ao enviar jogadores da lobby", err));
   } catch (err) {
     console.error("[gc-check] falha na extração da lobby", err);
