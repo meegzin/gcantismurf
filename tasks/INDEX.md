@@ -7,7 +7,7 @@
 - TASK-005 · [FEAT] Regras de suspeita e níveis aviso/alerta (5/12) · done
 - TASK-006 · [FEAT] Extrair jogadores visíveis da lobby (6/12) · done
 - TASK-007 · [FEAT] Orquestrar checagem da lobby com limite de requisições (7/12) · done
-- TASK-008 · [FEAT] Exibir selos e alerta de suspeito na lobby (8/12) · in-progress
+- TASK-008 · [FEAT] Exibir selos e alerta de suspeito na lobby (8/12) · done
 - TASK-009 · [FEAT] Tela de configuração da chave Steam (9/12) · done
 - TASK-010 · [FEAT] Estados de falta de chave e erro de rede (10/12) · todo
 - TASK-011 · [DX] Configurar validação cargo fmt, clippy e test (11/12) · in-progress (parked)

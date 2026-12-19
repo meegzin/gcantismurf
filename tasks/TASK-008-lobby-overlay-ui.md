@@ -1,7 +1,7 @@
 ---
 id: TASK-008
 title: "[FEAT] Exibir selos e alerta de suspeito na lobby (8/12)"
-status: in-progress
+status: done
 parent: docs/product/gc-background-check.md#acceptance-criteria
 labels: [ui, overlay]
 priority: 3
@@ -49,6 +49,11 @@ Fora de escopo: a tela de configuração (TASK-009) e os estados de erro (TASK-0
 - Mensagens são texto, não HTML: nunca inserir o nome do jogador como HTML (XSS).
 - Selos aparecem ao lado do nome, e não sobre a foto do jogador.
 - ❌ Não usar só cor para comunicar o nível: incluir ícone ou texto no selo.
+
+## Notas de integração
+
+- Motivos do alerta chegam ao tooltip (texto via textContent).
+- Verificado só em Rust e por sintaxe JS: foco por teclado, hover, fechamento do banner e reduced-motion precisam de navegador.
 
 ## Observability
 
