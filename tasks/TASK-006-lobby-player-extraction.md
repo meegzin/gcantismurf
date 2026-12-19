@@ -1,7 +1,7 @@
 ---
 id: TASK-006
 title: "[FEAT] Extrair jogadores visíveis da lobby (6/12)"
-status: in-progress
+status: done
 parent: docs/product/gc-background-check.md#scope
 labels: [extension, dom]
 priority: 3
@@ -44,6 +44,12 @@ Fora de escopo: checar os jogadores (TASK-007) e desenhar o selo (TASK-008).
 - Fixtures sintéticos. A lobby real contém nomes e IDs de jogadores reais: não copiar para o repositório.
 - O DOM da GC pode mudar: a extração deve falhar de forma explícita quando nenhum link for encontrado, e não devolver lista vazia em silêncio.
 - Usar `MutationObserver` com debounce, para não reextrair a cada mudança pequena.
+
+## Notas de integração
+
+- O anchor do selo (elemento onde o selo é ancorado) não foi entregue aqui: fica para TASK-008.
+- O handler `lobby_players` no service worker não existe ainda: fica para TASK-007.
+- Chaves de manifest necessárias: content_scripts, host_permissions e web_accessible_resources (pkg/).
 
 ## Observability
 
