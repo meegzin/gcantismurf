@@ -32,6 +32,9 @@
     }
   }
 
+  // Only suspicion gets a seal. "neutral", "unverified" and "none" are drawn as nothing (the banner notice still explains problems).
+  const SUSPICION_CODES = new Set(["warning", "alert"]);
+
   function buildSeal(view) {
     const wrap = el("span", `${PREFIX}-wrap`);
     const seal = el("span", `${PREFIX}-seal ${PREFIX}-${view.code}`);
@@ -104,7 +107,7 @@
     removeOverlay();
     let hasAlert = false;
     for (const view of views) {
-      if (view.code === "none") continue;
+      if (!SUSPICION_CODES.has(view.code)) continue;
       const anchor = anchorFor(view.id);
       if (!anchor) continue;
       // The seal floats over the player's cell (see overlay.css): it must not take up room in the GC grid.
@@ -120,7 +123,7 @@
   // True when every drawn seal is still next to its link (the GC page may re-render rows).
   function isMounted(views, anchorFor) {
     return views.every((view) => {
-      if (view.code === "none") return true;
+      if (!SUSPICION_CODES.has(view.code)) return true;
       const anchor = anchorFor(view.id);
       return !anchor || (anchor.nextElementSibling && anchor.nextElementSibling.classList.contains(`${PREFIX}-wrap`));
     });
