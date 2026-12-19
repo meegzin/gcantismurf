@@ -107,6 +107,9 @@
       if (view.code === "none") continue;
       const anchor = anchorFor(view.id);
       if (!anchor) continue;
+      // The seal floats over the player's cell (see overlay.css): it must not take up room in the GC grid.
+      const host = anchor.parentElement;
+      if (host && getComputedStyle(host).position === "static") host.style.position = "relative";
       anchor.insertAdjacentElement("afterend", buildSeal(view));
       if (view.banner) hasAlert = true;
     }

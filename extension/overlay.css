@@ -1,10 +1,14 @@
 /* [gc-check] Overlay for the lobby (TASK-008). Every selector is prefixed gcc- to avoid clashing with the GC page. */
 
+/* Floats over the player's cell, out of the GC grid's flow, so the room card keeps its layout. */
 .gcc-wrap {
   display: inline-block;
-  position: relative;
-  margin-left: 6px;
-  vertical-align: middle;
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  z-index: 2;
+  margin: 0;
+  max-width: 100%;
   pointer-events: none; /* only the seal itself takes pointer events */
 }
 
@@ -16,7 +20,8 @@
   padding: 1px 8px;
   border: 2px solid transparent;
   border-radius: 999px;
-  font: 600 12px/16px system-ui, sans-serif;
+  font: 600 11px/14px system-ui, sans-serif;
+  white-space: nowrap;
   cursor: help;
   animation: gcc-in 160ms ease-out;
 }
