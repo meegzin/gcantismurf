@@ -12,6 +12,8 @@ let debounceTimer = null;
 let lastSent = null;
 // View rows of the latest reply, kept so the seals can be redrawn if the GC page re-renders the rows.
 let lastViews = null;
+// Notice (banner text for a non-verdict problem) of the latest reply, redrawn with the seals.
+let lastNotice = null;
 let requestSeq = 0;
 
 function loadWasm() {
@@ -44,20 +46,24 @@ function anchorFor(id) {
 }
 
 // Turns the service worker reply into view rows and draws them. Ignores replies that are no longer the latest.
+// A reply with ok:false means the message itself failed (not a Steam state): the banner says the check failed.
 async function applyReply(reply, seq) {
   if (seq !== requestSeq) return;
-  if (!reply || !reply.ok) {
-    console.error("[gc-check] lobby sem resposta válida", reply && reply.error);
-    return;
-  }
   if (!globalThis.GcOverlay) {
     console.error("[gc-check] overlay.js não carregado");
     return;
   }
   const wasm = await loadWasm();
+  if (!reply || !reply.ok) {
+    console.error("[gc-check] lobby sem resposta válida", reply && reply.error);
+    lastNotice = JSON.parse(wasm.problemNoticeJson("check_failed", 0));
+    GcOverlay.render(lastViews ?? [], anchorFor, lastNotice);
+    return;
+  }
   const lines = reply.results.map((r) => `${r.id}\t${r.level}\t${r.reasons ?? ""}`).join("\n");
   lastViews = JSON.parse(wasm.overlay_view_json(lines));
-  GcOverlay.render(lastViews, anchorFor);
+  lastNotice = reply.notice ?? null;
+  GcOverlay.render(lastViews, anchorFor, lastNotice);
 }
 
 async function extractAndSend() {
@@ -73,7 +79,7 @@ async function extractAndSend() {
     if (key === lastSent) {
       // Same list: nothing to ask the service worker, but redraw seals the page has removed.
       if (lastViews && globalThis.GcOverlay && !GcOverlay.isMounted(lastViews, anchorFor)) {
-        GcOverlay.render(lastViews, anchorFor);
+        GcOverlay.render(lastViews, anchorFor, lastNotice);
       }
       return;
     }

@@ -101,7 +101,7 @@ pub fn view_for_status(id: &str, status: &str) -> PlayerView {
             false,
         ),
         "error" => (
-            "neutral",
+            "unverified",
             "Não verificado",
             "Não foi possível verificar este jogador agora",
             false,
@@ -188,10 +188,14 @@ mod tests {
     }
 
     #[test]
-    fn unverified_and_insufficient_are_neutral_never_accusation() {
-        for status in ["insufficient", "error"] {
-            let v = view_for_status("1", status);
-            assert_eq!(v.code, "neutral");
+    fn insufficient_is_neutral_and_unverified_is_its_own_level_never_accusation() {
+        let insufficient = view_for_status("1", "insufficient");
+        assert_eq!(insufficient.code, "neutral");
+        assert!(insufficient.label.contains("insuficientes"));
+        let unverified = view_for_status("1", "error");
+        assert_eq!(unverified.code, "unverified");
+        assert_eq!(unverified.label, "Não verificado");
+        for v in [insufficient, unverified] {
             assert!(!v.banner);
             assert!(!v.label.contains("uspeito"));
         }

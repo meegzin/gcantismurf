@@ -1,4 +1,5 @@
 //! Camada visual da lobby (TASK-008). A lógica de texto fica em `model`, testada em Rust.
+pub mod errors;
 pub mod model;
 
 #[cfg(target_arch = "wasm32")]

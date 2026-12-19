@@ -1,10 +1,12 @@
 // [gc-check] MV3 service worker. Holds no state in memory across idle periods:
 // the service worker may be terminated by the browser at any time, so the WASM
 // module is re-initialised on every wake-up.
-import init, { ping, plan, evaluate } from "./pkg/gc_check.js";
+import init, { ping, plan, evaluate, problemNoticeJson } from "./pkg/gc_check.js";
 
 // Same key options.js writes. It is only read here, never logged.
 const STORAGE_KEY = "steam_api_key";
+// Steam URLs start with this (the planned URLs hold {KEY}, never the key). Used to tell Steam 403s apart.
+const STEAM_URL_PREFIX = "https://api.steampowered.com/";
 // Persisted orchestrator cache text (Rust `Cache::save_to_string`). Never holds the key.
 const CACHE_STORAGE_KEY = "gc_cache_v1";
 // Line that separates verdict lines from the updated cache in `evaluate` output.
@@ -116,22 +118,48 @@ function formatResponses(urls, results) {
     .join("");
 }
 
+// Notice (Rust `problem_notice_json`) for a problem code; null when there is nothing to show.
+function noticeFor(code, retrySecs = 0) {
+  return JSON.parse(problemNoticeJson(code, retrySecs));
+}
+
+// The state this pass ended in, read from response statuses only (never from bodies).
+// Returns null when every player got a verdict or a cached one.
+function problemFor(urls, fetched, results) {
+  const steamRefused = fetched.some(
+    (r, i) => urls[i].startsWith(STEAM_URL_PREFIX) && r.status === 403
+  );
+  if (steamRefused) return { code: "key_refused", retry: 0 };
+  const limited = fetched.filter((r) => r.status === 429);
+  if (limited.length > 0) {
+    const waits = limited.map((r) => retryAfterSeconds(r.retryAfter.trim()) ?? 0);
+    return { code: "rate_limited", retry: Math.max(...waits) };
+  }
+  if (results.some((r) => r.level === "error")) return { code: "unavailable", retry: 0 };
+  return null;
+}
+
 const handlers = {
   async ping() {
     await ensureWasm();
     return { ok: true, response: ping() };
   },
 
-  // Plan (Rust) -> fetch with backoff (JS) -> evaluate (Rust). Replies with ids and levels only.
+  // Plan (Rust) -> fetch with backoff (JS) -> evaluate (Rust). Replies with ids and levels only,
+  // plus `notice`: the banner message for a problem (null when there is none). Problems are
+  // replies, not errors, so the lobby still shows what it can.
   // The cache is read from and written back to chrome.storage.local, so a repeat pass makes no requests for cached players.
   async lobby_players(message) {
     await ensureWasm();
+    const ids = Array.isArray(message.ids) ? message.ids.map(String) : [];
+    // An empty lobby is not a problem: no banner, whatever the key state.
+    if (ids.length === 0) return { ok: true, results: [], notice: null };
+
     const stored = await chrome.storage.local.get([STORAGE_KEY, CACHE_STORAGE_KEY]);
     const key = stored[STORAGE_KEY];
     if (typeof key !== "string" || key === "") {
-      return { ok: false, error: "no API key stored" };
+      return { ok: true, results: [], notice: noticeFor("no_key") };
     }
-    const ids = Array.isArray(message.ids) ? message.ids.map(String) : [];
     const idsText = ids.join("\n");
     const cacheText =
       typeof stored[CACHE_STORAGE_KEY] === "string" ? stored[CACHE_STORAGE_KEY] : "";
@@ -139,7 +167,8 @@ const handlers = {
 
     const planText = plan(idsText, cacheText, now);
     if (planText.startsWith("!ERR")) {
-      return { ok: false, error: "plan failed" };
+      console.warn("[gc-check] estado=check_failed etapa=plano");
+      return { ok: true, results: [], notice: noticeFor("check_failed") };
     }
     const urls = planText.split("\n").filter((u) => u !== "");
     const fetched = await fetchAll(urls, key);
@@ -149,7 +178,8 @@ const handlers = {
     const evaluated = evaluate(idsText, cacheText, responsesText, now, key);
     const parts = evaluated.startsWith("!ERR") ? null : splitEvaluate(evaluated);
     if (parts === null) {
-      return { ok: false, error: "evaluate failed" };
+      console.warn("[gc-check] estado=check_failed etapa=avaliacao");
+      return { ok: true, results: [], notice: noticeFor("check_failed") };
     }
     await chrome.storage.local.set({ [CACHE_STORAGE_KEY]: parts.cacheText });
     const results = parts.verdicts
@@ -159,10 +189,22 @@ const handlers = {
         const [id, level, reasons = ""] = line.split("\t");
         return { id, level, reasons };
       });
+    const problem = problemFor(urls, fetched, results);
     console.log(
       `[gc-check] lobby players=${ids.length} fetches=${urls.length} non-200=${failed} results=${results.length}`
     );
-    return { ok: true, results };
+    if (problem) console.warn(`[gc-check] estado=${problem.code} retry=${problem.retry}`);
+    return {
+      ok: true,
+      results,
+      notice: problem ? noticeFor(problem.code, problem.retry) : null,
+    };
+  },
+
+  // The content script cannot open the options page itself; the lobby banner asks for it.
+  async open_options() {
+    await chrome.runtime.openOptionsPage();
+    return { ok: true };
   },
 };
 

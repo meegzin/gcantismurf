@@ -4,12 +4,14 @@
   const PREFIX = "gcc";
   // Same wording as ui::model::BANNER_TEXT (Rust).
   const BANNER_TEXT = "Jogador suspeito — evite puxar partida contra ele";
+  // Tooltips for the states without reasons. Neither "neutral" nor "unverified" is an accusation.
   const TIP_TEXT = {
     warning: "Sinal de atenção: confira o perfil antes de decidir.",
     alert: "Vários sinais de suspeita. Evite puxar partida contra este jogador.",
-    neutral: "Não há dados suficientes para uma avaliação.",
+    neutral: "Dados insuficientes para avaliar este jogador (perfil privado ou jogos ocultos).",
+    unverified: "Não foi possível verificar agora. Isto não é sinal de suspeita.",
   };
-  const GLYPH = { warning: "!", alert: "✕", neutral: "?" };
+  const GLYPH = { warning: "!", alert: "✕", neutral: "?", unverified: "?" };
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
   // Closing the banner lasts until the page is reloaded (session only).
@@ -24,8 +26,10 @@
 
   function removeOverlay() {
     document.querySelectorAll(`.${PREFIX}-wrap`).forEach((n) => n.remove());
-    const banner = document.getElementById(`${PREFIX}-banner`);
-    if (banner) banner.remove();
+    for (const id of [`${PREFIX}-banner`, `${PREFIX}-notice`]) {
+      const node = document.getElementById(id);
+      if (node) node.remove();
+    }
   }
 
   function buildSeal(view) {
@@ -72,9 +76,31 @@
     document.body.appendChild(banner);
   }
 
-  // Draws the seals next to each player's name and the alert banner. `views` comes from the
-  // Rust view-model; `anchorFor(id)` returns the player's link element, or null.
-  function render(views, anchorFor) {
+  // The notice for a problem that is not a verdict (no key, refused key, Steam down, rate limit).
+  // Its text comes from Rust (`notice.text`). It sits at the bottom so it never covers the alert banner.
+  function showNotice(notice) {
+    const existing = document.getElementById(`${PREFIX}-notice`);
+    if (existing) existing.remove();
+    if (!notice) return;
+    const box = el("div", `${PREFIX}-notice`, notice.text);
+    box.id = `${PREFIX}-notice`;
+    box.setAttribute("role", "status");
+    if (notice.actionLabel) {
+      const action = el("button", `${PREFIX}-notice-action`, notice.actionLabel);
+      action.type = "button";
+      action.addEventListener("click", () => {
+        // Only the service worker can open the options page.
+        chrome.runtime.sendMessage({ type: "open_options" }).catch(() => {});
+      });
+      box.appendChild(action);
+    }
+    document.body.appendChild(box);
+  }
+
+  // Draws the seals next to each player's name, the alert banner and the notice. `views` comes
+  // from the Rust view-model; `anchorFor(id)` returns the player's link element, or null;
+  // `notice` is the Rust notice for a problem (or null). An empty lobby draws nothing.
+  function render(views, anchorFor, notice = null) {
     removeOverlay();
     let hasAlert = false;
     for (const view of views) {
@@ -85,6 +111,7 @@
       if (view.banner) hasAlert = true;
     }
     showBanner(hasAlert);
+    showNotice(notice);
   }
 
   // True when every drawn seal is still next to its link (the GC page may re-render rows).

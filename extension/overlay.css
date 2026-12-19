@@ -30,6 +30,8 @@
 .gcc-warning { background: #ffd60a; color: #1b1b1b; }  /* 12.2:1 */
 .gcc-alert { background: #b3001b; color: #ffffff; }    /* 7.2:1 */
 .gcc-neutral { background: #e5e7eb; color: #1f2937; }  /* 11.9:1 */
+/* Steam unavailable: grey, not a warning. Not a suspicion. */
+.gcc-unverified { background: #d1d5db; color: #1f2937; }  /* 10.1:1 */
 
 .gcc-tip {
   display: none;
@@ -83,6 +85,41 @@
 }
 
 .gcc-banner-close:focus-visible {
+  outline: 3px solid #ffd60a;
+  outline-offset: 2px;
+}
+
+/* Notice for a problem that is not a verdict (no key, refused key, Steam down, rate limit). Bottom, so it never covers the alert banner. */
+.gcc-notice {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 2147483000;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px 16px;
+  padding: 10px 16px;
+  background: #1f2937;
+  color: #ffffff; /* ~15:1 */
+  font: 500 14px/20px system-ui, sans-serif;
+  box-shadow: 0 -2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.gcc-notice-action {
+  flex: none;
+  padding: 4px 10px;
+  border: 2px solid #ffffff;
+  border-radius: 4px;
+  background: transparent;
+  color: #ffffff;
+  font: 600 13px/16px system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.gcc-notice-action:focus-visible {
   outline: 3px solid #ffd60a;
   outline-offset: 2px;
 }
