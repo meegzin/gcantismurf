@@ -28,6 +28,8 @@ const KEY_PLACEHOLDER = "{KEY}";
 const FETCH_CONCURRENCY = 2;
 // Pause after each request, so a lobby of many rooms does not burst the APIs.
 const PACE_MS = 150;
+// Steam is paced harder: its limit is per IP and a lobby sends many calls at once.
+const STEAM_PACE_MS = 1000;
 // Stored epoch-seconds until which no network call is made after a 429 (chrome.storage.local).
 const RATE_LIMIT_UNTIL_KEY = "gc_rate_limited_until";
 // Used when a 429 has no usable Retry-After. Capped so one bad header cannot block for long.
@@ -125,7 +127,7 @@ async function fetchAll(urls, key, faceitKey, pass) {
         pass.limited = true;
         pass.retrySecs = Math.min(Math.max(pass.retrySecs, secs), MAX_COOLDOWN_S);
       }
-      await sleep(PACE_MS);
+      await sleep(urls[i].startsWith(STEAM_URL_PREFIX) ? STEAM_PACE_MS : PACE_MS);
     }
   };
   await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, urls.length) }, worker));
