@@ -10,11 +10,37 @@
 //! client (not one player) until the returned `retry_after` has passed.
 //! Only the key is a parameter and it is never stored in the cache, an error
 //! or a returned value.
+//!
+//! ## Pre-fetch bridge (MV3 service worker, async `fetch`)
+//! Rust cannot await, so JS does the network I/O between two synchronous calls:
+//! 1. `plan(ids, cache, now)`: text of URLs still needed (cache misses only).
+//!    Steam URLs carry `{KEY}` instead of the key; JS substitutes it at fetch time.
+//! 2. JS fetches them (concurrency 4, retry with backoff on 429/5xx).
+//! 3. `evaluate(ids, cache, responses, now, key)`: replays the responses
+//!    through the same orchestrator and returns one `ID<TAB>level` line per ID.
+//!
+//! Text formats (all lines end with `\n`):
+//! - ids: one player ID per line; blank lines ignored.
+//! - cache: `Cache::save_to_string` output with `encode_outcome` values; empty text = no entries.
+//! - plan output: one URL per line.
+//! - responses: `URL<TAB>status<TAB>retry-after-or-empty<TAB>body`, where `URL` is the
+//!   planned (placeholder) URL and `body` is escaped (`\\`, `\n`, `\t`, `\r`).
+//! - evaluate output: `ID<TAB>level`, level = none | warning | alert | insufficient | error.
+//! - failure: a single `!ERR<TAB>message` line; the message is fixed text, never the key.
+//!
+//! The key is passed only to `evaluate`; it never appears in `plan` output or in
+//! `evaluate` output.
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::wasm_bindgen;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use crate::cache::{Cache, Clock};
 use crate::profile::{parse_profile, GcProfile};
-use crate::rules::{evaluate, Level, RulesConfig, SteamFacts, Verdict};
-use crate::steam::{HttpGet, Lookup, SteamClient, SteamError};
+use crate::rules::{evaluate as evaluate_rules, Level, Reason, RulesConfig, SteamFacts, Verdict};
+use crate::steam::{HttpGet, HttpResponse, Lookup, SteamClient, SteamError, TransportError};
 
 /// GC public profile URL prefix; the player ID is appended.
 pub const GC_PROFILE_BASE: &str = "https://gamersclub.com.br/jogador/";
@@ -189,7 +215,7 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
         };
         let private_games = games == Lookup::InsufficientData;
         let facts = SteamFacts { bans, games };
-        let verdict = evaluate(&profile, &facts, &self.config.rules);
+        let verdict = evaluate_rules(&profile, &facts, &self.config.rules);
         if verdict.level == Level::None && private_games {
             Outcome::Insufficient
         } else {
@@ -198,7 +224,7 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
     }
 
     fn gc_profile(&mut self, id: &str) -> Result<GcProfile, ErrorKind> {
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        if !valid_id(id) {
             return Err(ErrorKind::Unavailable);
         }
         let resp = self
@@ -237,6 +263,336 @@ fn count_error(outcome: &Outcome, stats: &mut PassStats) {
             ErrorKind::ProfileUnrecognized => stats.errors_profile += 1,
         }
     }
+}
+
+/// Placeholder that stands in for the Steam key in planned URLs. JS replaces it at fetch time.
+pub const KEY_PLACEHOLDER: &str = "{KEY}";
+
+/// Clock fixed to the `now` the caller passed in.
+#[derive(Clone, Copy)]
+struct FixedClock(u64);
+
+impl Clock for FixedClock {
+    fn now_secs(&self) -> u64 {
+        self.0
+    }
+}
+
+/// One fetch result as JS returns it. `url` is the planned (placeholder) URL.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FetchedResponse {
+    pub url: String,
+    pub status: u16,
+    pub retry_after: Option<String>,
+    pub body: String,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn err_text(what: &str) -> String {
+    format!("!ERR\t{what}\n")
+}
+
+/// Escapes `\`, tab, newline and carriage return so a field fits on one line.
+pub fn escape_field(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+pub fn unescape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+pub fn parse_ids(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+pub fn format_responses(responses: &[FetchedResponse]) -> String {
+    responses
+        .iter()
+        .map(|r| {
+            format!(
+                "{}\t{}\t{}\t{}\n",
+                r.url,
+                r.status,
+                r.retry_after.as_deref().unwrap_or(""),
+                escape_field(&r.body)
+            )
+        })
+        .collect()
+}
+
+pub fn parse_responses(text: &str) -> Result<Vec<FetchedResponse>, String> {
+    text.lines()
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let mut parts = line.splitn(4, '\t');
+            let (Some(url), Some(status), Some(retry), Some(body)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return Err("malformed response line".to_string());
+            };
+            let status = status.parse::<u16>().map_err(|_| "bad status".to_string())?;
+            Ok(FetchedResponse {
+                url: url.to_string(),
+                status,
+                retry_after: (!retry.is_empty()).then(|| retry.to_string()),
+                body: unescape_field(body),
+            })
+        })
+        .collect()
+}
+
+fn level_code(level: Level) -> &'static str {
+    match level {
+        Level::None => "none",
+        Level::Warning => "warning",
+        Level::Alert => "alert",
+    }
+}
+
+fn level_from_code(s: &str) -> Option<Level> {
+    match s {
+        "none" => Some(Level::None),
+        "warning" => Some(Level::Warning),
+        "alert" => Some(Level::Alert),
+        _ => None,
+    }
+}
+
+fn error_code(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::Unavailable => "u",
+        ErrorKind::RateLimited => "r",
+        ErrorKind::InvalidKey => "k",
+        ErrorKind::ProfileUnrecognized => "p",
+    }
+}
+
+fn error_from_code(s: &str) -> Option<ErrorKind> {
+    match s {
+        "u" => Some(ErrorKind::Unavailable),
+        "r" => Some(ErrorKind::RateLimited),
+        "k" => Some(ErrorKind::InvalidKey),
+        "p" => Some(ErrorKind::ProfileUnrecognized),
+        _ => None,
+    }
+}
+
+fn opt_text(v: Option<u32>) -> String {
+    v.map_or_else(|| "-".to_string(), |n| n.to_string())
+}
+
+fn parse_opt(s: &str) -> Option<Option<u32>> {
+    if s == "-" {
+        Some(None)
+    } else {
+        s.parse().ok().map(Some)
+    }
+}
+
+fn encode_reason(r: &Reason) -> String {
+    match r {
+        Reason::VacBan { number_of_vac_bans, days_since_last_ban } => {
+            format!("vac,{},{}", opt_text(*number_of_vac_bans), opt_text(*days_since_last_ban))
+        }
+        Reason::CommunityBan { days_since_last_ban } => {
+            format!("cban,{}", opt_text(*days_since_last_ban))
+        }
+        Reason::NewAccountLowCs2 { account_months, cs2_minutes } => {
+            format!("new,{account_months},{cs2_minutes}")
+        }
+        Reason::StatsOutlier { kdr, threshold } => format!("kdr,{kdr},{threshold}"),
+    }
+}
+
+fn decode_reason(s: &str) -> Option<Reason> {
+    let fields: Vec<&str> = s.split(',').collect();
+    match fields.as_slice() {
+        ["vac", n, d] => Some(Reason::VacBan {
+            number_of_vac_bans: parse_opt(n)?,
+            days_since_last_ban: parse_opt(d)?,
+        }),
+        ["cban", d] => Some(Reason::CommunityBan { days_since_last_ban: parse_opt(d)? }),
+        ["new", m, c] => Some(Reason::NewAccountLowCs2 {
+            account_months: m.parse().ok()?,
+            cs2_minutes: c.parse().ok()?,
+        }),
+        ["kdr", k, t] => Some(Reason::StatsOutlier {
+            kdr: k.parse().ok()?,
+            threshold: t.parse().ok()?,
+        }),
+        _ => None,
+    }
+}
+
+/// Cache value codec (`Cache::save_to_string` / `load_from_string`).
+pub fn encode_outcome(o: &Outcome) -> String {
+    match o {
+        Outcome::Insufficient => "insufficient".to_string(),
+        Outcome::Error(kind) => format!("error|{}", error_code(*kind)),
+        Outcome::Verdict(v) => {
+            let reasons: Vec<String> = v.reasons.iter().map(encode_reason).collect();
+            format!("verdict|{}|{}", level_code(v.level), reasons.join(";"))
+        }
+    }
+}
+
+pub fn decode_outcome(s: &str) -> Option<Outcome> {
+    let parts: Vec<&str> = s.splitn(3, '|').collect();
+    match parts.as_slice() {
+        ["insufficient"] => Some(Outcome::Insufficient),
+        ["error", code] => Some(Outcome::Error(error_from_code(code)?)),
+        ["verdict", level, rest] => {
+            let reasons = rest
+                .split(';')
+                .filter(|r| !r.is_empty())
+                .map(decode_reason)
+                .collect::<Option<Vec<_>>>()?;
+            Some(Outcome::Verdict(Verdict { level: level_from_code(level)?, reasons }))
+        }
+        _ => None,
+    }
+}
+
+/// Empty text means an empty cache; anything else must be a valid cache dump.
+fn load_cache(text: &str, now: u64) -> Result<Cache<Outcome, FixedClock>, String> {
+    let ttl = Config::default().cache_ttl_secs;
+    if text.trim().is_empty() {
+        return Ok(Cache::new(ttl, FixedClock(now)));
+    }
+    Cache::load_from_string(text, ttl, FixedClock(now), decode_outcome)
+}
+
+/// Records each requested URL and fails the request. Used only to build the
+/// exact URLs `SteamClient` would send, with the placeholder in place of the key.
+#[derive(Default)]
+struct Recorder(RefCell<Vec<String>>);
+
+impl HttpGet for Recorder {
+    fn get(&self, url: &str) -> Result<HttpResponse, TransportError> {
+        self.0.borrow_mut().push(url.to_string());
+        Err(TransportError("plan only".to_string()))
+    }
+}
+
+/// URLs still needed: the GC page plus Steam bans and games for each valid cache miss.
+/// Duplicates are dropped; order follows the input.
+fn plan_urls(ids: &[String], cache: &Cache<Outcome, FixedClock>) -> Vec<String> {
+    let rec = Recorder::default();
+    let mut urls = Vec::new();
+    for id in ids {
+        if !valid_id(id) || cache.get(id).is_some() {
+            continue;
+        }
+        urls.push(format!("{GC_PROFILE_BASE}{id}"));
+        let client = SteamClient::new(&rec, KEY_PLACEHOLDER);
+        let _ = client.bans(id);
+        let _ = client.owned_games(id);
+        urls.extend(rec.0.borrow_mut().drain(..));
+    }
+    let mut seen = HashSet::new();
+    urls.retain(|u| seen.insert(u.clone()));
+    urls
+}
+
+/// Bridge step 1 (no network). Returns the URLs to fetch, one per line.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn plan(ids_text: &str, cache_text: &str, now_secs: u32) -> String {
+    let Ok(cache) = load_cache(cache_text, u64::from(now_secs)) else {
+        return err_text("bad cache text");
+    };
+    let ids = parse_ids(ids_text);
+    plan_urls(&ids, &cache).iter().map(|u| format!("{u}\n")).collect()
+}
+
+/// Replays JS-collected responses. Request URLs are normalised to the placeholder
+/// before lookup, so the real key is never needed inside the table.
+struct Replay {
+    key: String,
+    responses: HashMap<String, HttpResponse>,
+}
+
+impl HttpGet for Replay {
+    fn get(&self, url: &str) -> Result<HttpResponse, TransportError> {
+        let normalised = normalise_url(url, &self.key);
+        self.responses
+            .get(&normalised)
+            .cloned()
+            .ok_or_else(|| TransportError("not fetched".to_string()))
+    }
+}
+
+fn normalise_url(url: &str, key: &str) -> String {
+    if key.is_empty() {
+        url.to_string()
+    } else {
+        url.replace(key, KEY_PLACEHOLDER)
+    }
+}
+
+fn outcome_text(o: &Outcome) -> &'static str {
+    match o {
+        Outcome::Verdict(v) => level_code(v.level),
+        Outcome::Insufficient => "insufficient",
+        Outcome::Error(_) => "error",
+    }
+}
+
+/// Bridge step 2 (no network). Replays the responses through the orchestrator and
+/// returns `ID<TAB>level` per ID. The key is used only to match URLs.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn evaluate(
+    ids_text: &str,
+    cache_text: &str,
+    responses_text: &str,
+    now_secs: u32,
+    key: &str,
+) -> String {
+    let now = u64::from(now_secs);
+    let Ok(cache) = load_cache(cache_text, now) else {
+        return err_text("bad cache text");
+    };
+    let Ok(fetched) = parse_responses(responses_text) else {
+        return err_text("bad responses text");
+    };
+    let mut responses = HashMap::new();
+    for r in fetched {
+        let mut headers = Vec::new();
+        if let Some(v) = r.retry_after {
+            headers.push(("Retry-After".to_string(), v));
+        }
+        let http = HttpResponse { status: r.status, headers, body: r.body };
+        responses.entry(normalise_url(&r.url, key)).or_insert(http);
+    }
+    let replay = Replay { key: key.to_string(), responses };
+    let mut orchestrator = Orchestrator::new(replay, key, Config::default(), FixedClock(now));
+    orchestrator.cache = cache;
+    let pass = orchestrator.run_pass(&parse_ids(ids_text));
+    pass.results
+        .iter()
+        .map(|r| format!("{}\t{}\n", escape_field(&r.id), outcome_text(&r.outcome)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -505,5 +861,221 @@ mod tests {
         let before = net.calls.borrow().len();
         o.run_pass(&ids(1));
         assert!(net.calls.borrow().len() > before, "failed player must be retried");
+    }
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+
+    const SECRET: &str = "SECRETKEY-XYZ";
+    const BANS_OK: &str = r#"{"players":[{"VACBanned":false,"CommunityBanned":false}]}"#;
+    const GAMES_OK: &str = r#"{"response":{"game_count":5,"games":[{"appid":730,"playtime_forever":6000}]}}"#;
+
+    fn gc_html() -> String {
+        r#"<html><body><div>
+<div><span>Steam ID 64</span><span>76561190000000001</span></div>
+<div><span>Tempo de conta da Steam</span><span>40 meses</span></div>
+<div><span>K/D</span><span>???</span></div>
+<div><span>5</span> <span>Partidas</span></div>
+</div></body></html>"#
+            .to_string()
+    }
+
+    fn resp(url: &str, status: u16, retry_after: Option<&str>, body: &str) -> FetchedResponse {
+        FetchedResponse {
+            url: url.to_string(),
+            status,
+            retry_after: retry_after.map(str::to_string),
+            body: body.to_string(),
+        }
+    }
+
+    /// What a healthy JS fetch returns for one planned (placeholder) URL.
+    fn healthy(url: &str) -> FetchedResponse {
+        if url.starts_with(GC_PROFILE_BASE) {
+            resp(url, 200, None, &gc_html())
+        } else if url.contains("GetPlayerBans") {
+            resp(url, 200, None, BANS_OK)
+        } else {
+            resp(url, 200, None, GAMES_OK)
+        }
+    }
+
+    fn ids_text(ids: &[&str]) -> String {
+        ids.join("\n")
+    }
+
+    fn plan_lines(ids: &str, cache: &str) -> Vec<String> {
+        plan(ids, cache, 1_000).lines().map(str::to_string).collect()
+    }
+
+    /// Runs plan, "fetches" each planned URL with `f`, then evaluates the responses.
+    fn run_bridge(ids: &str, cache: &str, f: impl Fn(&str) -> FetchedResponse) -> String {
+        let urls = plan_lines(ids, cache);
+        let fetched: Vec<FetchedResponse> = urls.iter().map(|u| f(u)).collect();
+        evaluate(ids, cache, &format_responses(&fetched), 1_000, SECRET)
+    }
+
+    fn cache_with(id: &str, outcome: Outcome) -> String {
+        let clock = FixedClock(1_000);
+        let mut cache: Cache<Outcome, FixedClock> = Cache::new(3_600, clock);
+        cache.insert(id, outcome);
+        cache.save_to_string(encode_outcome)
+    }
+
+    #[test]
+    fn escape_round_trips_special_characters() {
+        let raw = "a\\b\tc\nd\re";
+        let escaped = escape_field(raw);
+        assert!(!escaped.contains('\t') && !escaped.contains('\n') && !escaped.contains('\r'));
+        assert_eq!(unescape_field(&escaped), raw);
+    }
+
+    #[test]
+    fn responses_round_trip_with_tabs_newlines_and_backslashes() {
+        let original = vec![
+            resp("https://x/{KEY}?a=1", 429, Some("30"), "l1\nl2\t\\x\r"),
+            resp("https://y/", 200, None, ""),
+        ];
+        let text = format_responses(&original);
+        assert_eq!(text.lines().count(), 2);
+        assert_eq!(parse_responses(&text), Ok(original));
+    }
+
+    #[test]
+    fn parse_responses_rejects_non_numeric_status() {
+        assert!(parse_responses("https://x/\tabc\t\t\n").is_err());
+    }
+
+    #[test]
+    fn ids_round_trip_skipping_blank_lines() {
+        assert_eq!(parse_ids("  1000001\n\n1000002 \r\n"), vec!["1000001", "1000002"]);
+        let ids = vec!["1".to_string(), "22".to_string()];
+        assert_eq!(parse_ids(&ids.join("\n")), ids);
+    }
+
+    #[test]
+    fn every_outcome_round_trips_through_cache_codec() {
+        let cases = vec![
+            Outcome::Insufficient,
+            Outcome::Error(ErrorKind::Unavailable),
+            Outcome::Error(ErrorKind::RateLimited),
+            Outcome::Error(ErrorKind::InvalidKey),
+            Outcome::Error(ErrorKind::ProfileUnrecognized),
+            Outcome::Verdict(Verdict { level: Level::None, reasons: vec![] }),
+            Outcome::Verdict(Verdict {
+                level: Level::Alert,
+                reasons: vec![
+                    Reason::VacBan { number_of_vac_bans: Some(2), days_since_last_ban: None },
+                    Reason::CommunityBan { days_since_last_ban: Some(5) },
+                    Reason::NewAccountLowCs2 { account_months: 3, cs2_minutes: 600 },
+                    Reason::StatsOutlier { kdr: 2.5, threshold: 2.0 },
+                ],
+            }),
+        ];
+        for case in cases {
+            assert_eq!(decode_outcome(&encode_outcome(&case)), Some(case.clone()));
+        }
+    }
+
+    #[test]
+    fn cached_player_is_not_planned() {
+        let cache = cache_with("1000001", Outcome::Insufficient);
+        let lines = plan_lines("1000001\n1000002", &cache);
+        assert_eq!(lines.len(), 3, "only player 1000002 needs three requests: {lines:?}");
+        assert!(lines.iter().all(|l| !l.ends_with("/1000001")));
+    }
+
+    #[test]
+    fn plan_lists_gc_and_steam_urls_with_placeholder_key() {
+        let lines = plan_lines("1000001", "");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], format!("{GC_PROFILE_BASE}1000001"));
+        assert!(lines[1].contains("GetPlayerBans") && lines[1].contains("key={KEY}"));
+        assert!(lines[2].contains("GetOwnedGames") && lines[2].contains("key={KEY}"));
+        assert!(!lines.join("\n").contains(SECRET));
+    }
+
+    #[test]
+    fn plan_skips_invalid_and_duplicate_ids() {
+        let lines = plan_lines("1000001\n1000001\nabc\n\n1000002", "");
+        assert_eq!(lines.len(), 6, "two valid players, three requests each: {lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("abc")));
+    }
+
+    #[test]
+    fn bridge_round_trip_plan_fetch_evaluate_gives_levels() {
+        let ids = ids_text(&["1000001", "1000002"]);
+        let out = run_bridge(&ids, "", healthy);
+        assert_eq!(out, "1000001\tnone\n1000002\tnone\n");
+        assert!(!out.contains(SECRET));
+    }
+
+    #[test]
+    fn bridge_reports_insufficient_for_private_games() {
+        let f = |url: &str| {
+            if url.contains("GetOwnedGames") {
+                resp(url, 200, None, r#"{"response":{}}"#)
+            } else {
+                healthy(url)
+            }
+        };
+        assert_eq!(run_bridge("1000001", "", f), "1000001\tinsufficient\n");
+    }
+
+    #[test]
+    fn bridge_uses_cache_without_any_response() {
+        let verdict = Outcome::Verdict(Verdict { level: Level::Alert, reasons: vec![] });
+        let cache = cache_with("1000001", verdict);
+        let out = evaluate("1000001", &cache, "", 1_000, SECRET);
+        assert_eq!(out, "1000001\talert\n");
+    }
+
+    #[test]
+    fn missing_response_is_error_and_key_never_echoed() {
+        let out = evaluate("1000001", "", "", 1_000, SECRET);
+        assert_eq!(out, "1000001\terror\n");
+        assert!(!out.contains(SECRET));
+    }
+
+    #[test]
+    fn rejected_key_403_is_error_and_key_not_in_output() {
+        let f = |url: &str| {
+            if url.contains("GetPlayerBans") {
+                resp(url, 403, None, "Forbidden")
+            } else {
+                healthy(url)
+            }
+        };
+        let out = run_bridge("1000001", "", f);
+        assert_eq!(out, "1000001\terror\n");
+        assert!(!out.contains(SECRET));
+    }
+
+    #[test]
+    fn rate_limit_response_pauses_the_rest_of_the_pass() {
+        let f = |url: &str| {
+            if url.contains("GetPlayerBans") && url.contains("steamids=1000001") {
+                resp(url, 429, Some("30"), "")
+            } else {
+                healthy(url)
+            }
+        };
+        let out = run_bridge("1000001\n1000002", "", f);
+        assert_eq!(out, "1000001\terror\n1000002\terror\n");
+    }
+
+    #[test]
+    fn malformed_responses_return_err_text() {
+        let out = evaluate("1000001", "", "garbage", 1_000, SECRET);
+        assert!(out.starts_with("!ERR\t"), "{out}");
+    }
+
+    #[test]
+    fn malformed_cache_text_returns_err_text() {
+        let out = evaluate("1000001", "nonsense", "", 1_000, SECRET);
+        assert!(out.starts_with("!ERR\t"), "{out}");
+        assert!(plan("1000001", "nonsense", 1_000).starts_with("!ERR\t"));
     }
 }
