@@ -1,7 +1,12 @@
 //! Steam Web API client (TASK-003). Transport is injected via `HttpGet`.
 
+use std::collections::HashMap;
+
 use super::json::{self, Value};
 use super::model::{Bans, Lookup, OwnedGames, PlayerSummary, SteamError};
+
+/// Steam accepts up to this many IDs in one GetPlayerBans call.
+pub const BANS_BATCH_MAX: usize = 100;
 
 pub const BASE_URL: &str = "https://api.steampowered.com";
 
@@ -69,13 +74,31 @@ impl<H: HttpGet> SteamClient<H> {
             &id_query("steamids", steam_id)?,
         )?;
         let p = first_player(v.get("players"))?;
-        Ok(Bans {
-            vac_banned: p.get("VACBanned").and_then(Value::as_bool),
-            community_banned: p.get("CommunityBanned").and_then(Value::as_bool),
-            number_of_vac_bans: num(p, "NumberOfVACBans").map(|n| n as u32),
-            number_of_game_bans: num(p, "NumberOfGameBans").map(|n| n as u32),
-            days_since_last_ban: num(p, "DaysSinceLastBan").map(|n| n as u32),
-        })
+        Ok(bans_from(p))
+    }
+
+    /// GetPlayerBans for up to `BANS_BATCH_MAX` players in one call. The map holds the players
+    /// Steam answered for; an ID Steam left out is absent from it.
+    pub fn bans_batch(&self, steam_ids: &[String]) -> Result<HashMap<String, Bans>, SteamError> {
+        if steam_ids.is_empty() || steam_ids.len() > BANS_BATCH_MAX {
+            return Err(SteamError::Parse("batch size out of range"));
+        }
+        for id in steam_ids {
+            id_query("steamids", id)?;
+        }
+        let query = format!("steamids={}", steam_ids.join(","));
+        let v = self.call("ISteamUser/GetPlayerBans/v1", &query)?;
+        let players = v
+            .get("players")
+            .and_then(Value::as_arr)
+            .ok_or(SteamError::Parse("missing players"))?;
+        Ok(players
+            .iter()
+            .filter_map(|p| {
+                let id = p.get("SteamId").and_then(Value::as_str)?;
+                Some((id.to_string(), bans_from(p)))
+            })
+            .collect())
     }
 
     /// GetOwnedGames. An empty list is how Steam reports a private profile,
@@ -154,6 +177,16 @@ fn num(v: &Value, key: &str) -> Option<f64> {
     v.get(key).and_then(Value::as_f64)
 }
 
+fn bans_from(p: &Value) -> Bans {
+    Bans {
+        vac_banned: p.get("VACBanned").and_then(Value::as_bool),
+        community_banned: p.get("CommunityBanned").and_then(Value::as_bool),
+        number_of_vac_bans: num(p, "NumberOfVACBans").map(|n| n as u32),
+        number_of_game_bans: num(p, "NumberOfGameBans").map(|n| n as u32),
+        days_since_last_ban: num(p, "DaysSinceLastBan").map(|n| n as u32),
+    }
+}
+
 fn first_player(players: Option<&Value>) -> Result<&Value, SteamError> {
     players
         .and_then(Value::as_arr)
@@ -221,6 +254,49 @@ mod tests {
         assert!(urls[0].contains("steamids=7656119"));
         assert!(urls[0].contains("key=TESTKEY"));
         assert!(urls[0].contains("GetPlayerBans"));
+    }
+
+    #[test]
+    fn bans_batch_sends_one_call_and_maps_each_player_by_steamid() {
+        let body = r#"{"players":[
+            {"SteamId":"76561190000000001","VACBanned":true,"CommunityBanned":false,"NumberOfVACBans":1,"DaysSinceLastBan":30},
+            {"SteamId":"76561190000000002","VACBanned":false,"CommunityBanned":true}
+        ]}"#;
+        let fake = Fake::new(200, body);
+        let ids = vec![
+            "76561190000000001".to_string(),
+            "76561190000000002".to_string(),
+        ];
+        let map = SteamClient::new(&fake, KEY).bans_batch(&ids).unwrap();
+        let urls = fake.seen.borrow();
+        assert_eq!(urls.len(), 1, "one call for the whole batch");
+        assert!(urls[0].contains("steamids=76561190000000001,76561190000000002"));
+        assert_eq!(map["76561190000000001"].vac_banned, Some(true));
+        assert_eq!(map["76561190000000001"].days_since_last_ban, Some(30));
+        assert_eq!(map["76561190000000002"].community_banned, Some(true));
+    }
+
+    #[test]
+    fn bans_batch_leaves_out_ids_steam_did_not_answer() {
+        let fake = Fake::new(200, r#"{"players":[{"SteamId":"76561190000000001"}]}"#);
+        let ids = vec![
+            "76561190000000001".to_string(),
+            "76561190000000002".to_string(),
+        ];
+        let map = SteamClient::new(&fake, KEY).bans_batch(&ids).unwrap();
+        assert!(map.contains_key("76561190000000001"));
+        assert!(!map.contains_key("76561190000000002"));
+    }
+
+    #[test]
+    fn bans_batch_rejects_empty_or_oversized_batches_before_any_request() {
+        let fake = Fake::new(200, r#"{"players":[]}"#);
+        assert!(SteamClient::new(&fake, KEY).bans_batch(&[]).is_err());
+        let too_many: Vec<String> = (0..=BANS_BATCH_MAX)
+            .map(|i| format!("7656119{i:08}"))
+            .collect();
+        assert!(SteamClient::new(&fake, KEY).bans_batch(&too_many).is_err());
+        assert!(fake.seen.borrow().is_empty());
     }
 
     #[test]

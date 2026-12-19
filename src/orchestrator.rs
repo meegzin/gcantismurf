@@ -52,7 +52,8 @@ use crate::profile::{parse_profile, GcProfile};
 use crate::rules::{
     evaluate_with_faceit, FaceitFacts, Level, Reason, RulesConfig, SteamFacts, Verdict,
 };
-use crate::steam::{HttpGet, HttpResponse, Lookup, SteamClient, SteamError, TransportError};
+use crate::steam::client::BANS_BATCH_MAX;
+use crate::steam::{Bans, HttpGet, HttpResponse, Lookup, SteamClient, SteamError, TransportError};
 use crate::ui::model::reason_text;
 
 /// GC public profile URL prefix; the player ID is appended.
@@ -74,7 +75,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             concurrency: 4,
-            cache_ttl_secs: 3600,
+            cache_ttl_secs: 21_600,
             default_pause_secs: 60,
             rules: RulesConfig::default(),
         }
@@ -156,6 +157,8 @@ pub struct Orchestrator<H: HttpGet, C: Clock + Clone> {
     last_pause: Option<u64>,
     /// Whether the FACEIT ban signal is on (the JS side holds the key; see `faceit`).
     faceit: bool,
+    /// Steam bans of this pass, from one batched call per group (see `prefetch_bans`).
+    steam_bans: HashMap<String, Result<Bans, ErrorKind>>,
 }
 
 impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
@@ -170,6 +173,7 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             paused_until: None,
             last_pause: None,
             faceit: false,
+            steam_bans: HashMap::new(),
         }
     }
 
@@ -188,6 +192,7 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             players: ids.len(),
             ..Default::default()
         };
+        self.prefetch_bans(ids);
         let mut results = Vec::with_capacity(ids.len());
         for wave in ids.chunks(self.config.concurrency.max(1)) {
             stats.waves += 1;
@@ -213,6 +218,10 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             return hit.clone();
         }
         stats.misses += 1;
+        // The batched bans call already failed for this player (a 429 hits every player in the batch).
+        if let Some(Err(kind)) = self.steam_bans.get(id) {
+            return Outcome::Error(*kind);
+        }
         if self.is_paused() {
             return Outcome::Error(ErrorKind::Unavailable);
         }
@@ -240,14 +249,18 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             Ok(p) => p,
             Err(kind) => return Outcome::Error(kind),
         };
-        let steam = {
-            let client = SteamClient::new(&self.http, self.key.as_str());
-            client
-                .bans(id)
-                .and_then(|bans| client.owned_games(id).map(|games| (bans, games)))
+        // Bans come from the batched prefetch; a player it did not cover has no bans to read.
+        let bans = match self.steam_bans.remove(id) {
+            Some(Ok(bans)) => bans,
+            Some(Err(kind)) => return Outcome::Error(kind),
+            None => return Outcome::Error(ErrorKind::Unavailable),
         };
-        let (bans, games) = match steam {
-            Ok(facts) => facts,
+        let games = {
+            let client = SteamClient::new(&self.http, self.key.as_str());
+            client.owned_games(id)
+        };
+        let games = match games {
+            Ok(games) => games,
             Err(e) => return Outcome::Error(self.steam_error_kind(e)),
         };
         let faceit = if self.faceit {
@@ -268,6 +281,35 @@ impl<H: HttpGet, C: Clock + Clone> Orchestrator<H, C> {
             Outcome::Insufficient
         } else {
             Outcome::Verdict(verdict)
+        }
+    }
+
+    /// One GetPlayerBans call per group of up to `BANS_BATCH_MAX` cache misses. Each player's
+    /// result (or the group's error) is kept for `fetch_and_evaluate`. Skipped while paused.
+    fn prefetch_bans(&mut self, ids: &[String]) {
+        self.steam_bans.clear();
+        for group in batch_groups(ids, &self.cache) {
+            if self.is_paused() {
+                break;
+            }
+            let res = {
+                let client = SteamClient::new(&self.http, self.key.as_str());
+                client.bans_batch(&group)
+            };
+            match res {
+                Ok(map) => {
+                    for id in group {
+                        let entry = map.get(&id).cloned().ok_or(ErrorKind::Unavailable);
+                        self.steam_bans.insert(id, entry);
+                    }
+                }
+                Err(e) => {
+                    let kind = self.steam_error_kind(e);
+                    for id in group {
+                        self.steam_bans.insert(id, Err(kind));
+                    }
+                }
+            }
         }
     }
 
@@ -630,13 +672,16 @@ impl HttpGet for Recorder {
 fn plan_urls(ids: &[String], cache: &Cache<Outcome, FixedClock>, faceit: bool) -> Vec<String> {
     let rec = Recorder::default();
     let mut urls = Vec::new();
+    for group in batch_groups(ids, cache) {
+        let _ = SteamClient::new(&rec, KEY_PLACEHOLDER).bans_batch(&group);
+        urls.extend(rec.0.borrow_mut().drain(..));
+    }
     for id in ids {
         if !valid_id(id) || cache.get(id).is_some() {
             continue;
         }
         urls.push(format!("{GC_PROFILE_BASE}{id}"));
         let client = SteamClient::new(&rec, KEY_PLACEHOLDER);
-        let _ = client.bans(id);
         let _ = client.owned_games(id);
         if faceit {
             let _ = FaceitClient::new(&rec).lookup(id);
@@ -664,6 +709,17 @@ fn plan_faceit_bans_urls(
         }
     }
     dedupe(urls)
+}
+
+/// Valid cache misses in input order, split into groups of at most `BANS_BATCH_MAX`.
+/// Plan and evaluation both call this on the same IDs and cache, so their groups match.
+fn batch_groups<C: Clock>(ids: &[String], cache: &Cache<Outcome, C>) -> Vec<Vec<String>> {
+    let misses: Vec<String> = ids
+        .iter()
+        .filter(|id| valid_id(id) && cache.get(id).is_none())
+        .cloned()
+        .collect();
+    misses.chunks(BANS_BATCH_MAX).map(|c| c.to_vec()).collect()
 }
 
 fn dedupe(mut urls: Vec<String>) -> Vec<String> {
@@ -865,15 +921,29 @@ mod tests {
     }
 
     /// Healthy player: GC ok, clean bans, owned CS2 for 100 h (no signal).
+    /// A GetPlayerBans answer for every SteamId in the URL, as one batched call returns it.
+    fn bans_for(url: &str) -> String {
+        let ids = url
+            .split("steamids=")
+            .nth(1)
+            .unwrap_or("")
+            .split('&')
+            .next()
+            .unwrap_or("");
+        let players: Vec<String> = ids
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .map(|id| format!(r#"{{"SteamId":"{id}","VACBanned":false,"CommunityBanned":false}}"#))
+            .collect();
+        format!(r#"{{"players":[{}]}}"#, players.join(","))
+    }
+
     fn healthy(url: &str) -> Result<HttpResponse, TransportError> {
         if url.contains(GC_PROFILE_BASE) {
             return Ok(resp(200, &gc_html(40)));
         }
         if url.contains("GetPlayerBans") {
-            return Ok(resp(
-                200,
-                r#"{"players":[{"VACBanned":false,"CommunityBanned":false}]}"#,
-            ));
+            return Ok(resp(200, &bans_for(url)));
         }
         if url.contains("GetOwnedGames") {
             return Ok(resp(
@@ -965,8 +1035,9 @@ mod tests {
 
     #[test]
     fn rate_limited_pauses_whole_client_for_retry_after() {
+        // One batched bans call covers all three players, so its 429 hits all three.
         let route = |url: &str| {
-            if url.contains("GetPlayerBans") && url.contains("steamids=1000001") {
+            if url.contains("GetPlayerBans") {
                 Ok(HttpResponse {
                     status: 429,
                     headers: vec![("Retry-After".to_string(), "30".to_string())],
@@ -983,20 +1054,11 @@ mod tests {
         let (clock, _t) = clock_at(1_000);
         let pass = orch(&net, clock).run_pass(&ids(3));
         assert_eq!(pass.stats.paused_for_secs, Some(30));
-        assert_eq!(
-            pass.results[0].outcome,
-            Outcome::Error(ErrorKind::RateLimited)
-        );
-        assert_eq!(
-            pass.results[1].outcome,
-            Outcome::Error(ErrorKind::Unavailable)
-        );
-        assert_eq!(
-            pass.results[2].outcome,
-            Outcome::Error(ErrorKind::Unavailable)
-        );
-        // Only the GC page and bans of player 1 were requested; nothing during the pause.
-        assert_eq!(net.calls.borrow().len(), 2);
+        for r in &pass.results {
+            assert_eq!(r.outcome, Outcome::Error(ErrorKind::RateLimited));
+        }
+        // Only the one batched bans call was sent: nothing else during or after the 429.
+        assert_eq!(net.calls.borrow().len(), 1);
     }
 
     #[test]
@@ -1074,7 +1136,7 @@ mod tests {
             } else if url.contains("GetPlayerBans") {
                 Ok(resp(
                     200,
-                    r#"{"players":[{"VACBanned":true,"NumberOfVACBans":1}]}"#,
+                    r#"{"players":[{"SteamId":"1000001","VACBanned":true,"NumberOfVACBans":1}]}"#,
                 ))
             } else {
                 healthy(url)
@@ -1164,7 +1226,23 @@ mod bridge_tests {
     use super::*;
 
     const SECRET: &str = "SECRETKEY-XYZ";
-    const BANS_OK: &str = r#"{"players":[{"VACBanned":false,"CommunityBanned":false}]}"#;
+
+    /// A GetPlayerBans answer for every SteamId in the URL, as one batched call returns it.
+    fn bans_for(url: &str) -> String {
+        let ids = url
+            .split("steamids=")
+            .nth(1)
+            .unwrap_or("")
+            .split('&')
+            .next()
+            .unwrap_or("");
+        let players: Vec<String> = ids
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .map(|id| format!(r#"{{"SteamId":"{id}","VACBanned":false,"CommunityBanned":false}}"#))
+            .collect();
+        format!(r#"{{"players":[{}]}}"#, players.join(","))
+    }
     const GAMES_OK: &str =
         r#"{"response":{"game_count":5,"games":[{"appid":730,"playtime_forever":6000}]}}"#;
 
@@ -1192,7 +1270,7 @@ mod bridge_tests {
         if url.starts_with(GC_PROFILE_BASE) {
             resp(url, 200, None, &gc_html())
         } else if url.contains("GetPlayerBans") {
-            resp(url, 200, None, BANS_OK)
+            resp(url, 200, None, &bans_for(url))
         } else {
             resp(url, 200, None, GAMES_OK)
         }
@@ -1349,8 +1427,8 @@ mod bridge_tests {
     fn plan_lists_gc_and_steam_urls_with_placeholder_key() {
         let lines = plan_lines("1000001", "");
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0], format!("{GC_PROFILE_BASE}1000001"));
-        assert!(lines[1].contains("GetPlayerBans") && lines[1].contains("key={KEY}"));
+        assert!(lines[0].contains("GetPlayerBans") && lines[0].contains("key={KEY}"));
+        assert_eq!(lines[1], format!("{GC_PROFILE_BASE}1000001"));
         assert!(lines[2].contains("GetOwnedGames") && lines[2].contains("key={KEY}"));
         assert!(!lines.join("\n").contains(SECRET));
     }
@@ -1360,8 +1438,8 @@ mod bridge_tests {
         let lines = plan_lines("1000001\n1000001\nabc\n\n1000002", "");
         assert_eq!(
             lines.len(),
-            6,
-            "two valid players, three requests each: {lines:?}"
+            5,
+            "two valid players: one batched bans call, then GC and owned games each: {lines:?}"
         );
         assert!(!lines.iter().any(|l| l.contains("abc")));
     }
@@ -1516,7 +1594,23 @@ mod faceit_tests {
     const KEY: &str = "SECRETKEY-XYZ";
     const ID: &str = "76561190000000001";
     const PLAYER: &str = "pid-abc-123";
-    const BANS_OK: &str = r#"{"players":[{"VACBanned":false,"CommunityBanned":false}]}"#;
+
+    /// A GetPlayerBans answer for every SteamId in the URL, as one batched call returns it.
+    fn bans_for(url: &str) -> String {
+        let ids = url
+            .split("steamids=")
+            .nth(1)
+            .unwrap_or("")
+            .split('&')
+            .next()
+            .unwrap_or("");
+        let players: Vec<String> = ids
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .map(|id| format!(r#"{{"SteamId":"{id}","VACBanned":false,"CommunityBanned":false}}"#))
+            .collect();
+        format!(r#"{{"players":[{}]}}"#, players.join(","))
+    }
     const GAMES_OK: &str =
         r#"{"response":{"game_count":5,"games":[{"appid":730,"playtime_forever":6000}]}}"#;
     const GC_HTML: &str = r#"<html><body><div>
@@ -1540,7 +1634,7 @@ mod faceit_tests {
         if url.starts_with(GC_PROFILE_BASE) {
             resp(url, 200, None, GC_HTML)
         } else if url.contains("GetPlayerBans") {
-            resp(url, 200, None, BANS_OK)
+            resp(url, 200, None, &bans_for(url))
         } else if url.contains("GetOwnedGames") {
             resp(url, 200, None, GAMES_OK)
         } else {
@@ -1705,7 +1799,7 @@ mod faceit_tests {
                 } else if url.starts_with(GC_PROFILE_BASE) {
                     (200, vec![], GC_HTML.to_string())
                 } else if url.contains("GetPlayerBans") {
-                    (200, vec![], BANS_OK.to_string())
+                    (200, vec![], bans_for(url))
                 } else {
                     (200, vec![], GAMES_OK.to_string())
                 };
@@ -1745,11 +1839,12 @@ mod faceit_tests {
             pass.results[1].outcome,
             Outcome::Error(ErrorKind::Unavailable)
         );
+        // Player 2 is in the batched bans call (sent before the pause), but nothing else for it is sent.
         assert!(!route
             .calls
             .borrow()
             .iter()
-            .any(|u| u.contains("76561190000000002")));
+            .any(|u| u.contains("76561190000000002") && !u.contains("GetPlayerBans")));
         assert_eq!(pass.stats.paused_for_secs, Some(30));
     }
 }
