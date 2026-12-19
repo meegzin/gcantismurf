@@ -2,10 +2,27 @@
   "manifest_version": 3,
   "name": "GC Background Check (dev)",
   "version": "0.1.0",
-  "description": "Development shell for the Rust/WASM background check.",
+  "description": "Alerta de smurf e possível cheater na lobby da GamersClub.",
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": []
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://gamersclub.com.br/*",
+    "https://api.steampowered.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://gamersclub.com.br/lobby*"],
+      "js": ["content.js"]
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["pkg/gc_check.js", "pkg/gc_check_bg.wasm"],
+      "matches": ["https://gamersclub.com.br/lobby*"]
+    }
+  ],
+  "options_page": "options.html"
 }

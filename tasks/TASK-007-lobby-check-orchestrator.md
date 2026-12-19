@@ -1,7 +1,7 @@
 ---
 id: TASK-007
 title: "[FEAT] Orquestrar checagem da lobby com limite de requisições (7/12)"
-status: todo
+status: in-progress
 parent: docs/product/gc-background-check.md#acceptance-criteria
 labels: [core, orchestration, network]
 priority: 3
