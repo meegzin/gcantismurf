@@ -1,7 +1,7 @@
 ---
 id: TASK-010
 title: "[FEAT] Estados de falta de chave e erro de rede (10/12)"
-status: todo
+status: in-progress
 parent: docs/product/gc-background-check.md#acceptance-criteria
 labels: [ui, ux, errors]
 priority: 3
