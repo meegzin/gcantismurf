@@ -1,8 +1,7 @@
 ---
 id: TASK-003
 title: "[FEAT] Cliente da Steam Web API com perfil privado (3/12)"
-status: in-progress
-parked: "429 precisa de Retry-After: o transporte HTTP precisa devolver cabeçalhos (decisão do product owner/tech lead)"
+status: done
 parent: docs/product/gc-background-check.md#scope
 labels: [core, steam, network]
 priority: 3

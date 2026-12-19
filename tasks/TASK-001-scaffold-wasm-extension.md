@@ -2,7 +2,7 @@
 id: TASK-001
 title: "[FEAT] Criar workspace Rust para WASM com shell MV3 (1/12)"
 status: in-progress
-parked: "Falta ligação WASM: aprovar wasm-bindgen (nome e versão) e instalar o target wasm32-unknown-unknown"
+parked: "Falta gerar o glue JS: instalar wasm-bindgen-cli 0.2.130 (lib já compila para wasm32)"
 parent: docs/product/gc-background-check.md#scope
 labels: [extension, rust, wasm]
 priority: 3

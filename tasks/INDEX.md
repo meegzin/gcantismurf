@@ -2,7 +2,7 @@
 
 - TASK-001 · [FEAT] Criar workspace Rust para WASM com shell MV3 (1/12) · in-progress (parked)
 - TASK-002 · [FEAT] Parsear perfil GC em dados estruturados (2/12) · done
-- TASK-003 · [FEAT] Cliente da Steam Web API com perfil privado (3/12) · in-progress (parked)
+- TASK-003 · [FEAT] Cliente da Steam Web API com perfil privado (3/12) · done
 - TASK-004 · [FEAT] Cache de checagens com validade configurável (4/12) · done
 - TASK-005 · [FEAT] Regras de suspeita e níveis aviso/alerta (5/12) · todo
 - TASK-006 · [FEAT] Extrair jogadores visíveis da lobby (6/12) · todo

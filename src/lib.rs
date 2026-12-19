@@ -1,10 +1,14 @@
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
+
 pub mod cache;
 pub mod profile;
 pub mod steam;
 
-/// Answers the extension's `ping` message.
-pub fn ping() -> &'static str {
-    "pong"
+/// Answers the extension's `ping` message. Exported to JS when built for wasm32.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn ping() -> String {
+    "pong".to_string()
 }
 
 #[cfg(test)]
