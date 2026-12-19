@@ -18,7 +18,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://gamersclub.com.br/lobby*"
+        "https://gamersclub.com.br/*"
       ],
       "js": [
         "overlay.js",
@@ -36,7 +36,7 @@
         "pkg/gc_check_bg.wasm"
       ],
       "matches": [
-        "https://gamersclub.com.br/lobby*"
+        "https://gamersclub.com.br/*"
       ]
     }
   ],
