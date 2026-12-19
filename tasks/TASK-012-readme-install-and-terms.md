@@ -1,7 +1,7 @@
 ---
 id: TASK-012
 title: "[DOC] README de instalação e aviso de termos (12/12)"
-status: in-progress
+status: done
 parent: docs/product/gc-background-check.md#constraints--dependencies
 labels: [docs]
 priority: 3
