@@ -6,6 +6,7 @@ parent: docs/product/gc-background-check.md#constraints--dependencies
 labels: [dx, ci, validation]
 priority: 3
 blocked_by: [TASK-001]
+parked: "fmt (38 hunks) e clippy -D warnings falham no código atual; decidir se abrir card de limpeza antes de fechar a validação"
 created: 2026-12-18
 ---
 
